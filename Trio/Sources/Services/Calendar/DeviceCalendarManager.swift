@@ -84,6 +84,8 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
     private let eventStore = EKEventStore()
     private let queue = DispatchQueue(label: "BaseDeviceCalendarManager.queue", qos: .utility)
     private var latestDates: [DeviceCalendarEvent: Date] = [:]
+    /// Kinds checked for leftover copies since launch (on `queue`).
+    private var deduplicated = Set<DeviceCalendarEvent>()
     private var subscriptions = Set<AnyCancellable>()
 
     init(resolver: Resolver) {
@@ -103,9 +105,11 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
             .sink { [weak self] in self?.refreshDates() }
             .store(in: &subscriptions)
 
+        // Our own saves post this too, so it must not force a rewrite: that rewrote every
+        // event every 2 s forever. A plain sync only saves what actually differs.
         Foundation.NotificationCenter.default.publisher(for: .EKEventStoreChanged)
             .debounce(for: .seconds(2), scheduler: DispatchQueue.main)
-            .sink { [weak self] _ in self?.resync() }
+            .sink { [weak self] _ in self?.queue.async { self?.syncAll() } }
             .store(in: &subscriptions)
     }
 
@@ -168,7 +172,8 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
                 return false
             }
         }
-        eventStore.reset()
+        // On the sync queue: resetting mid-save invalidates the event being saved (EKError 11).
+        queue.sync { eventStore.reset() }
         return true
     }
 
@@ -221,21 +226,43 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
     private func sync(_ kind: DeviceCalendarEvent, to date: Date, in calendar: EKCalendar, force: Bool) {
         let key = kind.rawValue
         let dateChanged = syncedDates[key].map { abs($0.timeIntervalSince(date)) > Self.moveThreshold } ?? true
-        let existing = eventIDs[key].flatMap { eventStore.event(withIdentifier: $0) }
+        // Event identifiers are local to one phone's calendar database, so after moving to a
+        // new phone (or an iCloud resync) the saved one finds nothing. Fall back to our event
+        // by title, so it is moved instead of left behind at the old device's date.
+        var existing = eventIDs[key].flatMap { eventStore.event(withIdentifier: $0) }
+        if existing == nil || !deduplicated.contains(kind) {
+            existing = adoptEvent(kind, keeping: existing, near: syncedDates[key] ?? date, in: calendar)
+            deduplicated.insert(kind)
+        }
 
         // Deleted by hand for the current device: respect that until the next device.
         if existing == nil, !dateChanged { return }
-        if let existing, !dateChanged, !force, existing.title == kind.title { return } // titles renamed in an update
+        if let existing, !dateChanged, !force, existing.title == kind.title,
+           existing.calendar?.calendarIdentifier == calendar.calendarIdentifier
+        {
+            return
+        }
 
         let event = existing ?? EKEvent(eventStore: eventStore)
+        let alarmOffsets = alertMinutesBefore.map { [TimeInterval(-$0 * 60)] } ?? []
+        let moveDate = dateChanged || existing == nil
+        let needsSave = existing == nil || moveDate
+            || event.calendar?.calendarIdentifier != calendar.calendarIdentifier
+            || event.title != kind.title || event.notes != kind.notes
+            || (event.alarms ?? []).map(\.relativeOffset) != alarmOffsets
+        guard needsSave else {
+            eventIDs[key] = event.eventIdentifier
+            return
+        }
+
         event.calendar = calendar
         event.title = kind.title
         event.notes = kind.notes
-        if dateChanged || existing == nil {
+        if moveDate {
             event.startDate = date
             event.endDate = date.addingTimeInterval(15 * 60)
         }
-        event.alarms = alertMinutesBefore.map { [EKAlarm(relativeOffset: TimeInterval(-$0 * 60))] }
+        event.alarms = alarmOffsets.map { EKAlarm(relativeOffset: $0) }
 
         do {
             try eventStore.save(event, span: .thisEvent, commit: true)
@@ -245,6 +272,32 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
         } catch {
             warning(.service, "Device calendar: could not save \(key)", error: error)
         }
+    }
+
+    /// Keeps `known` (or else our event of this kind in `calendar` closest to `date`, matched by
+    /// its exact title) and removes other copies with that title, left by an earlier phone.
+    private func adoptEvent(
+        _ kind: DeviceCalendarEvent,
+        keeping known: EKEvent?,
+        near date: Date,
+        in calendar: EKCalendar
+    ) -> EKEvent? {
+        let window: TimeInterval = 120 * 24 * 60 * 60
+        let predicate = eventStore.predicateForEvents(
+            withStart: date.addingTimeInterval(-window), end: date.addingTimeInterval(window), calendars: [calendar]
+        )
+        let matches = eventStore.events(matching: predicate)
+            .filter { $0.title == kind.title }
+            .sorted { abs($0.startDate.timeIntervalSince(date)) < abs($1.startDate.timeIntervalSince(date)) }
+        guard let adopted = known ?? matches.first else { return nil }
+        let extras = matches.filter { $0.eventIdentifier != adopted.eventIdentifier }
+        guard known == nil || !extras.isEmpty else { return adopted }
+        for extra in extras {
+            do { try eventStore.remove(extra, span: .thisEvent, commit: true) }
+            catch { warning(.service, "Device calendar: could not remove a duplicate \(kind.rawValue)", error: error) }
+        }
+        debug(.service, "Device calendar: adopted \(kind.rawValue) at \(adopted.startDate!), removed \(extras.count) copies")
+        return adopted
     }
 }
 
