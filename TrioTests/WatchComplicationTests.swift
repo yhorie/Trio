@@ -238,86 +238,31 @@ import WatchConnectivity
         #expect(state.inRangeBand == 70 ... 180)
     }
 
-    @Test("Without ring stops the gauge ring is one neutral colour") func ringFallback() throws {
-        let state = ComplicationState.sample(units: "mg/dL", date: now)
-        #expect(state.ringStops == nil)
-        #expect(makeModel(.gauge, state, at: now).gaugeGradient == Gradient(colors: [.white, .white]))
-        var stored = try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any]
-        stored?.removeValue(forKey: "ringStops")
-        let legacy = try JSONSerialization.data(withJSONObject: stored ?? [:])
-        let decoded = try JSONDecoder().decode(ComplicationState.self, from: legacy)
-        #expect(decoded.ringStops == nil)
-        #expect(makeModel(.gauge, decoded, at: now).gaugeGradient == Gradient(colors: [.white, .white]))
-    }
-
-    @Test("The gauge ring draws the stops the phone sent") func ringFollowsPhoneStops() {
-        let stops = [
-            ComplicationRingStop(location: 0, colorHex: "#E65C5C"),
-            ComplicationRingStop(location: 0.5, colorHex: "#5CE65C"),
-            ComplicationRingStop(location: 1, colorHex: "#A35CE6")
-        ]
-        let state = ComplicationState.sample(units: "mmol/L", ringStops: stops, date: now)
-        let gradient = makeModel(.gauge, state, at: now).gaugeGradient
-        #expect(gradient.stops.map(\.location) == [0, 0.5, 1])
-        #expect(gradient.stops.map(\.color) == stops.compactMap { Color(complicationHex: $0.colorHex) })
+    @Test("The gauge ring is one solid colour: the latest reading's colour on Trio's chart") func ringUsesTrioReadingColour() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        #expect(makeModel(.gauge, state, at: now).gaugeColor == state.glucoseColor)
+        state.history[state.history.count - 1].colorHex = "#5CE65C"
+        #expect(makeModel(.gauge, state, at: now).gaugeColor == Color(complicationHex: "#5CE65C"))
         let tinted = ComplicationModel(
             kind: .gauge,
             state: state,
             rendering: ComplicationRendering(referenceDate: now, fullColor: false)
         )
-        #expect(tinted.gaugeGradient == Gradient(colors: [.gray, .gray]))
-        #expect(makeModel(.gauge, state, at: now.addingTimeInterval(16 * 60)).gaugeGradient == Gradient(colors: [.gray, .gray]))
+        #expect(tinted.gaugeColor == .gray)
+        #expect(makeModel(.gauge, state, at: now.addingTimeInterval(16 * 60)).gaugeColor == .gray)
     }
 
-    @Test("Static ring stops are Trio's three bands with edges at the limits") func staticRingStops() {
-        let stops = complicationRingStops(
-            highGlucoseColorValue: 180,
-            lowGlucoseColorValue: 70,
-            targetGlucose: 100,
-            glucoseColorScheme: .staticColor
-        )
-        let range = WatchComplicationDefaults.gaugeRangeMgdl
-        let lowEdge = (70 - range.lowerBound) / (range.upperBound - range.lowerBound)
-        let highEdge = (180 - range.lowerBound) / (range.upperBound - range.lowerBound)
-        #expect(stops.map(\.location) == [0, lowEdge, lowEdge, highEdge, highEdge, 1])
-        let low = Color.staticLow.toHexString()
-        let inRange = Color.staticInRange.toHexString()
-        let high = Color.staticHigh.toHexString()
-        #expect(stops.map(\.colorHex) == [low, low, inRange, inRange, high, high])
-    }
-
-    @Test("Dynamic ring stops match the reading colour along the gauge") func dynamicRingStops() {
-        let stops = complicationRingStops(
-            highGlucoseColorValue: 220,
-            lowGlucoseColorValue: 55,
-            targetGlucose: 100,
-            glucoseColorScheme: .dynamicColor
-        )
-        let range = WatchComplicationDefaults.gaugeRangeMgdl
-        #expect(stops.count == 13)
-        #expect(stops.first?.location == 0)
-        #expect(stops.last?.location == 1)
-        for stop in stops {
-            let glucose = Decimal(range.lowerBound + stop.location * (range.upperBound - range.lowerBound))
-            let expected = getDynamicGlucoseColor(
-                glucoseValue: glucose,
-                highGlucoseColorValue: 220,
-                lowGlucoseColorValue: 55,
-                targetGlucose: 100,
-                glucoseColorScheme: .dynamicColor
-            ).toHexString()
-            #expect(stop.colorHex == expected)
-        }
-        #expect(stops.first?.colorHex == Color.dynamicRed.toHexString())
-        #expect(stops.last?.colorHex == Color.dynamicPurple.toHexString())
-    }
-
-    @Test("Ring stops travel to the watch in the payload") func ringStopsInPayload() {
-        var state = WatchState(date: now)
-        state.complicationRingStops = [ComplicationRingStop(location: 0.25, colorHex: "#5CE65C")]
-        let payload = BaseWatchManager.watchStateToDictionary(from: state)
-        let sent = payload[WatchMessageKeys.complicationRingStops] as? [[String: Any]]
-        #expect(sent?.compactMap(ComplicationRingStop.init(payload:)) == state.complicationRingStops)
+    @Test("Chart points keep each reading's Trio colour, and old snapshots still decode") func chartPointColours() throws {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.history[0].colorHex = "#E65C5C"
+        let model = makeModel(.chart, state, at: now)
+        #expect(model.pointColor(state.history[0]) == Color(complicationHex: "#E65C5C"))
+        #expect(model.pointColor(state.history[1]) == state.glucoseColor)
+        #expect(makeModel(.chart, state, at: now.addingTimeInterval(16 * 60)).pointColor(state.history[0]) == .gray)
+        let decoded = try JSONDecoder().decode(ComplicationState.self, from: JSONEncoder().encode(state))
+        #expect(decoded.history[0].colorHex == "#E65C5C")
+        let legacy = try JSONDecoder().decode(ComplicationPoint.self, from: Data(#"{"t":1,"v":100}"#.utf8))
+        #expect(legacy.colorHex == nil)
     }
 
     @Test("One trend arrow per layout", arguments: [WatchComplicationValue.delta, .iob]) func oneArrowPerLayout(
@@ -350,7 +295,7 @@ import WatchConnectivity
         let rendering = ComplicationRendering(referenceDate: now, isPlaceholder: true)
         let model = ComplicationModel(kind: .gauge, state: state, rendering: rendering)
         #expect(model.gaugeValue == (45.0 + 290.0) / 2)
-        #expect(model.gaugeGradient == Gradient(colors: [.gray, .gray]))
+        #expect(model.gaugeColor == .gray)
         #expect(state.history.isEmpty)
         #expect(state.trendArrow == "")
         #expect(Color(complicationHex: "#4cd964") != nil)
@@ -459,7 +404,7 @@ import WatchConnectivity
         let model = makeModel(kind, state, at: now.addingTimeInterval(10 * 60 + 1))
         #expect([model.glucoseText, model.iobText, model.cobText] == ["--", "--", "--"])
         #expect([model.glucoseColor, model.valueColor] == [.gray, .gray])
-        #expect(model.gaugeGradient == Gradient(colors: [.gray, .gray]))
+        #expect(model.gaugeColor == .gray)
     }
 
     @Test("No app group without a resolved AppGroupID") func appGroupNeedsResolvedID() {

@@ -33,7 +33,6 @@ struct WatchState: Hashable, Equatable, Sendable, Encodable, Decodable {
     var complicationCornerValue: WatchComplicationValue = WatchComplicationDefaults.cornerValue
     var complicationSecondaryValue: WatchComplicationValue = WatchComplicationDefaults.secondaryValue
     var complicationStaleMinutes: Int = WatchComplicationDefaults.staleMinutes
-    var complicationRingStops: [ComplicationRingStop] = []
 
     // Forecast options
     var showForecast: Bool = false
@@ -72,7 +71,6 @@ struct WatchState: Hashable, Equatable, Sendable, Encodable, Decodable {
             lhs.complicationCornerValue == rhs.complicationCornerValue &&
             lhs.complicationSecondaryValue == rhs.complicationSecondaryValue &&
             lhs.complicationStaleMinutes == rhs.complicationStaleMinutes &&
-            lhs.complicationRingStops == rhs.complicationRingStops &&
             lhs.showForecast == rhs.showForecast &&
             lhs.isForecastCone == rhs.isForecastCone &&
             lhs.forecastStartDate == rhs.forecastStartDate &&
@@ -111,7 +109,6 @@ struct WatchState: Hashable, Equatable, Sendable, Encodable, Decodable {
         hasher.combine(complicationCornerValue)
         hasher.combine(complicationSecondaryValue)
         hasher.combine(complicationStaleMinutes)
-        hasher.combine(complicationRingStops)
         hasher.combine(showForecast)
         hasher.combine(isForecastCone)
         hasher.combine(forecastStartDate)

@@ -75,8 +75,6 @@ struct ComplicationRendering {
 }
 
 struct ComplicationModel {
-    static let neutralRing = Gradient(colors: [.white, .white])
-
     let kind: ComplicationKind
     let displayedState: ComplicationState
     let isStale: Bool
@@ -161,15 +159,17 @@ struct ComplicationModel {
         displayedState.gaugeValue ?? (displayedState.gaugeRange.lowerBound + displayedState.gaugeRange.upperBound) / 2
     }
 
-    var gaugeGradient: Gradient {
-        if isStale || !fullColor || displayedState.gaugeValue == nil {
-            return Gradient(colors: [.gray, .gray])
-        }
-        let stops = (displayedState.ringStops ?? []).compactMap { stop in
-            Color(complicationHex: stop.colorHex).map { Gradient.Stop(color: $0, location: stop.location) }
-        }
-        guard !stops.isEmpty else { return Self.neutralRing }
-        return Gradient(stops: stops)
+    /// One solid colour for the ring: the latest reading's colour on Trio's chart.
+    var gaugeColor: Color {
+        if isStale || !fullColor || displayedState.gaugeValue == nil { return .gray }
+        return pointColor(displayedState.history.last)
+    }
+
+    /// A reading's colour on Trio's chart; falls back to the glucose text colour.
+    func pointColor(_ point: ComplicationPoint?) -> Color {
+        if isStale { return .gray }
+        guard fullColor else { return .primary }
+        return point?.colorHex.flatMap { Color(complicationHex: $0) } ?? displayedState.glucoseColor
     }
 }
 
@@ -187,7 +187,7 @@ private struct GlucoseRingGauge: View {
                 .foregroundStyle(model.glucoseColor)
         }
         .gaugeStyle(.accessoryCircular)
-        .tint(model.gaugeGradient)
+        .tint(model.gaugeColor)
     }
 }
 
@@ -284,7 +284,7 @@ struct ComplicationCornerLabel: View {
             } maximumValueLabel: {
                 Text(model.displayedState.gaugeRange.upperBound, format: .number.precision(.fractionLength(0)))
             }
-            .tint(model.gaugeGradient)
+            .tint(model.gaugeColor)
         case .iob:
             Text(
                 model.isStale || model.isLoopStale
@@ -495,13 +495,12 @@ struct ComplicationSparkline: View {
 
     @ViewBuilder private func chart(scale: ComplicationChartScale) -> some View {
         inRangeBand(scale: scale)
-        Path { $0.addLines(history.map(scale.position(of:))) }
-            .stroke(model.glucoseColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-        if let latest = history.last {
+        ForEach(Array(history.enumerated()), id: \.offset) { index, point in
+            let size: CGFloat = index == history.count - 1 ? 4.5 : 2.5
             Circle()
-                .fill(model.glucoseColor)
-                .frame(width: 4, height: 4)
-                .position(scale.position(of: latest))
+                .fill(model.pointColor(point))
+                .frame(width: size, height: size)
+                .position(scale.position(of: point))
         }
     }
 
@@ -568,7 +567,7 @@ struct ComplicationPreview: View {
         if kind == .gauge {
             Gauge(value: model.gaugeValue, in: state.gaugeRange) { EmptyView() }
                 .gaugeStyle(.accessoryLinear)
-                .tint(model.gaugeGradient)
+                .tint(model.gaugeColor)
                 .frame(width: 56)
         } else {
             ComplicationCornerLabel(model: model)

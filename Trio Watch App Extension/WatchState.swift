@@ -50,7 +50,8 @@ import WidgetKit
     var complicationCornerValue: WatchComplicationValue = WatchComplicationDefaults.cornerValue
     var complicationSecondaryValue: WatchComplicationValue = WatchComplicationDefaults.secondaryValue
     var complicationStaleMinutes: Int = WatchComplicationDefaults.staleMinutes
-    var complicationRingStops: [ComplicationRingStop] = []
+    /// Hex colour of each reading as Trio draws it on its chart, keyed by timestamp.
+    private var glucoseColorHexes: [TimeInterval: String] = [:]
     var glucoseUnits: String = ComplicationState.defaultUnits
     var lastLoopDate: Date?
     var lowGlucoseLimit: Double?
@@ -530,6 +531,11 @@ import WidgetKit
         }
 
         if let glucoseData = message[WatchMessageKeys.glucoseValues] as? [[String: Any]] {
+            glucoseColorHexes = glucoseData.reduce(into: [:]) { hexes, data in
+                if let timestamp = data["date"] as? TimeInterval, let color = data["color"] as? String {
+                    hexes[timestamp] = color
+                }
+            }
             glucoseValues = glucoseData.compactMap { data in
                 guard let glucose = data["glucose"] as? Double,
                       let timestamp = data["date"] as? TimeInterval,
@@ -628,10 +634,6 @@ import WidgetKit
             glucoseUnits = units
         }
 
-        if let stops = message[WatchMessageKeys.complicationRingStops] as? [[String: Any]] {
-            complicationRingStops = stops.compactMap(ComplicationRingStop.init(payload:))
-        }
-
         if let loopTimestamp = (message[WatchMessageKeys.lastLoopDate] as? NSNumber)?.doubleValue {
             lastLoopDate = Date(timeIntervalSince1970: loopTimestamp)
         }
@@ -696,8 +698,7 @@ import WidgetKit
             glucoseValue: glucoseValue,
             history: complicationHistory(until: readingDate),
             loopDate: lastLoopDate,
-            limits: complicationLimits,
-            ringStops: complicationRingStops.isEmpty ? nil : complicationRingStops
+            limits: complicationLimits
         )
     }
 
@@ -717,6 +718,13 @@ import WidgetKit
         let step = max(1, Int((Double(recent.count) / Self.maxComplicationHistoryPoints).rounded(.up)))
         return recent.enumerated()
             .filter { $0.offset % step == 0 || $0.offset == recent.count - 1 }
-            .map { ComplicationPoint(timestamp: $0.element.date.timeIntervalSince1970, glucose: $0.element.glucose) }
+            .map {
+                let timestamp = $0.element.date.timeIntervalSince1970
+                return ComplicationPoint(
+                    timestamp: timestamp,
+                    glucose: $0.element.glucose,
+                    colorHex: glucoseColorHexes[timestamp]
+                )
+            }
     }
 }

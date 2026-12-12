@@ -5,10 +5,13 @@ import SwiftUI
 struct ComplicationPoint: Codable, Equatable {
     var timestamp: TimeInterval
     var glucose: Double
+    /// The reading's colour on Trio's own glucose chart (phone and watch app).
+    var colorHex: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case timestamp = "t"
         case glucose = "v"
+        case colorHex = "c"
     }
 }
 
@@ -37,7 +40,6 @@ struct ComplicationState: Codable, Equatable {
     var history: [ComplicationPoint]
     var loopDate: Date?
     var limits: ClosedRange<Double>?
-    var ringStops: [ComplicationRingStop]?
 
     static let missingValue = "--"
     static let defaultUnits = "mg/dL"
@@ -66,14 +68,12 @@ struct ComplicationState: Codable, Equatable {
         glucoseValue: nil,
         history: [],
         loopDate: nil,
-        limits: nil,
-        ringStops: nil
+        limits: nil
     )
 
     static func sample(
         units: String,
         settings: ComplicationSlotSettings = ComplicationSlotSettings(),
-        ringStops: [ComplicationRingStop]? = nil,
         date: Date = Date()
     ) -> ComplicationState {
         let mmol = Self.isMmol(units)
@@ -94,8 +94,7 @@ struct ComplicationState: Codable, Equatable {
             glucoseValue: history.last?.glucose,
             history: history,
             loopDate: date.addingTimeInterval(-2 * 60),
-            limits: typicalBand(isMmol: mmol),
-            ringStops: ringStops
+            limits: typicalBand(isMmol: mmol)
         )
     }
 

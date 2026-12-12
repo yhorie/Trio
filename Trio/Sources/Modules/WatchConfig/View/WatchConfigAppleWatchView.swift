@@ -37,8 +37,7 @@ struct WatchConfigAppleWatchView: BaseView {
                 cornerValue: state.complicationCornerValue,
                 secondaryValue: state.complicationSecondaryValue,
                 staleMinutes: state.complicationStaleMinutes
-            ),
-            ringStops: state.complicationRingStops
+            )
         )
     }
 
