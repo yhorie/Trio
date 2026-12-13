@@ -238,6 +238,19 @@ import WatchConnectivity
         #expect(state.inRangeBand == 70 ... 180)
     }
 
+    @Test("Chart keeps headroom around the target band and stretches for excursions") func chartValueRange() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.history = [ComplicationPoint(timestamp: 0, glucose: 110), ComplicationPoint(timestamp: 1, glucose: 120)]
+        #expect(state.chartValueRange == 37 ... 213)
+        state.history.append(ComplicationPoint(timestamp: 2, glucose: 300))
+        #expect(state.chartValueRange == 37 ... 333)
+        state.history.append(ComplicationPoint(timestamp: 3, glucose: 45))
+        #expect(state.chartValueRange == 12 ... 333)
+        state.limits = 80 ... 160
+        state.history = []
+        #expect(state.chartValueRange == 56 ... 184)
+    }
+
     @Test("The gauge ring is one solid colour: the latest reading's colour on Trio's chart") func ringUsesTrioReadingColour() {
         var state = ComplicationState.sample(units: "mg/dL", date: now)
         #expect(makeModel(.gauge, state, at: now).gaugeColor == state.glucoseColor)

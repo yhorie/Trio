@@ -468,11 +468,14 @@ struct ComplicationSparkline: View {
     private var history: [ComplicationPoint] { model.displayedState.history }
     private var band: ClosedRange<Double> { model.displayedState.inRangeBand }
 
-    private var valueRange: ClosedRange<Double> {
-        let values = history.map(\.glucose)
-        let lowest = min(values.min() ?? band.lowerBound, band.lowerBound)
-        let highest = max(values.max() ?? band.upperBound, band.upperBound)
-        return lowest ... max(highest, lowest + model.displayedState.chartMinimumSpan)
+    private var valueRange: ClosedRange<Double> { model.displayedState.chartValueRange }
+
+    /// Trio's in-range green (hue 120°), shaded like Loop's target band.
+    private static let bandColor = Color(hue: 120.0 / 360.0, saturation: 0.6, brightness: 0.9)
+
+    private var bandFill: Color {
+        if model.isStale { return Color.gray.opacity(0.25) }
+        return model.fullColor ? Self.bandColor.opacity(0.3) : Color.primary.opacity(0.2)
     }
 
     private var timeRange: ClosedRange<TimeInterval> {
@@ -507,8 +510,8 @@ struct ComplicationSparkline: View {
     private func inRangeBand(scale: ComplicationChartScale) -> some View {
         let top = scale.verticalPosition(of: band.upperBound)
         let bottom = scale.verticalPosition(of: band.lowerBound)
-        return Rectangle()
-            .fill(Color.primary.opacity(model.fullColor ? 0.12 : 0.2))
+        return RoundedRectangle(cornerRadius: 2)
+            .fill(bandFill)
             .frame(width: scale.size.width, height: max(1, bottom - top))
             .position(x: scale.size.width / 2, y: (top + bottom) / 2)
     }

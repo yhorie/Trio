@@ -132,6 +132,17 @@ struct ComplicationState: Codable, Equatable {
         isMmol ? 1 : 18
     }
 
+    /// Glucose span of the chart: the target band plus every reading, with headroom above and below
+    /// so the shaded band sits inside the plot instead of filling it.
+    var chartValueRange: ClosedRange<Double> {
+        let band = inRangeBand
+        let values = history.map(\.glucose).filter(\.isFinite)
+        let lowest = min(values.min() ?? band.lowerBound, band.lowerBound)
+        let highest = max(values.max() ?? band.upperBound, band.upperBound)
+        let padding = max((band.upperBound - band.lowerBound) * 0.3, chartMinimumSpan)
+        return (lowest - padding) ... (highest + padding)
+    }
+
     var gaugeValue: Double? {
         guard let value = glucoseValue, value.isFinite else { return nil }
         return min(max(value, gaugeRange.lowerBound), gaugeRange.upperBound)
