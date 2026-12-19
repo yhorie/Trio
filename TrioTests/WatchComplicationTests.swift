@@ -238,6 +238,17 @@ import WatchConnectivity
         #expect(state.inRangeBand == 70 ... 180)
     }
 
+    @Test("Watch chart range follows Loop's rule: 75-150 minimum, widened, 25 mg/dL steps") func loopStyleWatchChartRange() {
+        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: []).domain == 75 ... 150)
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [110, 120]).domain == 50 ... 200)
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [55, 262]).domain == 50 ... 275)
+        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: [100, 140]).domain == 75 ... 150)
+        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: [-20, 100]).domain == 0 ... 150)
+        #expect(WatchChartRange(isMmol: true, low: 3.9, high: 10, values: [6.2]).domain == 3 ... 10)
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: []).band == 70 ... 180)
+        #expect(WatchChartRange(isMmol: false, low: 180, high: 70, values: []).band == nil)
+    }
+
     @Test("Chart keeps headroom around the target band and stretches for excursions") func chartValueRange() {
         var state = ComplicationState.sample(units: "mg/dL", date: now)
         state.history = [ComplicationPoint(timestamp: 0, glucose: 110), ComplicationPoint(timestamp: 1, glucose: 120)]
