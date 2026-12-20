@@ -5,10 +5,13 @@ import SwiftUI
 struct ComplicationPoint: Codable, Equatable {
     var timestamp: TimeInterval
     var glucose: Double
+    /// The reading's colour on Trio's own glucose chart (phone and watch app).
+    var colorHex: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case timestamp = "t"
         case glucose = "v"
+        case colorHex = "c"
     }
 }
 
@@ -136,6 +139,17 @@ struct ComplicationState: Codable, Equatable {
 
     var chartMinimumSpan: Double {
         isMmol ? 1 : 18
+    }
+
+    /// Glucose span of the chart: the target band plus every reading, with headroom above and below
+    /// so the shaded band sits inside the plot instead of filling it.
+    var chartValueRange: ClosedRange<Double> {
+        let band = inRangeBand
+        let values = history.map(\.glucose).filter(\.isFinite)
+        let lowest = min(values.min() ?? band.lowerBound, band.lowerBound)
+        let highest = max(values.max() ?? band.upperBound, band.upperBound)
+        let padding = max((band.upperBound - band.lowerBound) * 0.3, chartMinimumSpan)
+        return (lowest - padding) ... (highest + padding)
     }
 
     var gaugeValue: Double? {

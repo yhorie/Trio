@@ -74,3 +74,31 @@ struct ComplicationRingStop: Codable, Hashable, Sendable {
         [Self.locationKey: location, Self.colorKey: colorHex]
     }
 }
+
+/// Y range of the watch glucose chart, chosen the way Loop's watch chart does it
+/// (LoopKit/Loop, WatchApp Extension/Models/GlucoseChartData.swift, chartableGlucoseRange):
+/// start from 75-150 mg/dL (4-8 mmol/L), widen to include the target limits, readings and
+/// forecast, then round outward to 25 mg/dL (1 mmol/L) steps, never below 0.
+struct WatchChartRange {
+    let isMmol: Bool
+    let low: Double?
+    let high: Double?
+    let values: [Double]
+
+    private var minimumSpan: ClosedRange<Double> { isMmol ? 4 ... 8 : 75 ... 150 }
+    private var increment: Double { isMmol ? 1 : 25 }
+
+    var domain: ClosedRange<Double> {
+        let limits = band.map { [$0.lowerBound, $0.upperBound] } ?? []
+        let points = (values + limits).filter(\.isFinite)
+        let lowest = min(minimumSpan.lowerBound, points.min() ?? minimumSpan.lowerBound)
+        let highest = max(minimumSpan.upperBound, points.max() ?? minimumSpan.upperBound)
+        return max(0, (lowest / increment).rounded(.down) * increment) ... (highest / increment).rounded(.up) * increment
+    }
+
+    /// The user's low-high limits, shaded behind the readings like Loop's target band.
+    var band: ClosedRange<Double>? {
+        guard let low, let high, low.isFinite, high.isFinite, low < high else { return nil }
+        return low ... high
+    }
+}

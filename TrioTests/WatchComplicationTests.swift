@@ -143,7 +143,7 @@ import WatchConnectivity
         let monochrome = makeModel(.gauge, state, at: now)
         #expect(monochrome.glucoseTextColor == .primary)
         #expect(monochrome.glucoseColor == state.glucoseColor)
-        #expect(monochrome.gaugeGradient == colored.gaugeGradient)
+        #expect(monochrome.gaugeColor == colored.gaugeColor)
     }
 
     @Test("Snapshots saved before the colour mode decode as colour") func colorModeMissingDecodes() throws {
@@ -270,38 +270,68 @@ import WatchConnectivity
         #expect(state.inRangeBand == 70 ... 180)
     }
 
-    @Test("Without ring stops the gauge ring is one neutral colour") func ringFallback() throws {
+    @Test("Without reading colours the gauge ring uses the glucose colour") func ringFallback() throws {
         let state = ComplicationState.sample(units: "mg/dL", date: now)
         #expect(state.ringStops == nil)
-        #expect(makeModel(.gauge, state, at: now).gaugeGradient == Gradient(colors: [.white, .white]))
+        #expect(makeModel(.gauge, state, at: now).gaugeColor == state.glucoseColor)
         var stored = try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any]
         stored?.removeValue(forKey: "ringStops")
         let legacy = try JSONSerialization.data(withJSONObject: stored ?? [:])
         let decoded = try JSONDecoder().decode(ComplicationState.self, from: legacy)
         #expect(decoded.ringStops == nil)
-        #expect(makeModel(.gauge, decoded, at: now).gaugeGradient == Gradient(colors: [.white, .white]))
+        #expect(makeModel(.gauge, decoded, at: now).gaugeColor == decoded.glucoseColor)
     }
 
-    @Test("The gauge ring draws the stops the phone sent") func ringFollowsPhoneStops() {
-        let stops = [
-            ComplicationRingStop(location: 0, colorHex: "#E65C5C"),
-            ComplicationRingStop(location: 0.5, colorHex: "#5CE65C"),
-            ComplicationRingStop(location: 1, colorHex: "#A35CE6")
-        ]
-        let state = ComplicationState.sample(units: "mmol/L", ringStops: stops, date: now)
-        let gradient = makeModel(.gauge, state, at: now).gaugeGradient
-        #expect(gradient.stops.map(\.location) == [0, 0.5, 1])
-        #expect(gradient.stops.map(\.color) == stops.compactMap { Color(complicationHex: $0.colorHex) })
+    @Test("The gauge ring is one solid colour: the latest reading's Trio colour") func ringUsesTrioReadingColour() {
+        var state = ComplicationState.sample(units: "mmol/L", date: now)
+        state.history[state.history.count - 1].colorHex = "#E65C5C"
+        #expect(makeModel(.gauge, state, at: now).gaugeColor == Color(complicationHex: "#E65C5C"))
         let tinted = ComplicationModel(
             kind: .gauge,
             state: state,
             rendering: ComplicationRendering(referenceDate: now, fullColor: false)
         )
-        #expect(tinted.gaugeGradient == Gradient(colors: [ComplicationModel.staleText, ComplicationModel.staleText]))
-        #expect(
-            makeModel(.gauge, state, at: now.addingTimeInterval(16 * 60))
-                .gaugeGradient == Gradient(colors: [ComplicationModel.staleText, ComplicationModel.staleText])
+        #expect(tinted.gaugeColor == ComplicationModel.staleText)
+        #expect(makeModel(.gauge, state, at: now.addingTimeInterval(16 * 60)).gaugeColor == ComplicationModel.staleText)
+    }
+
+    @Test("Chart dots use each reading's Trio colour") func chartPointColours() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.history[0].colorHex = "#A35CE6"
+        let model = makeModel(.chart, state, at: now)
+        #expect(model.pointColor(state.history[0]) == Color(complicationHex: "#A35CE6"))
+        #expect(model.pointColor(state.history[1]) == model.glucoseColor)
+        let tinted = ComplicationModel(
+            kind: .chart,
+            state: state,
+            rendering: ComplicationRendering(referenceDate: now, fullColor: false)
         )
+        #expect(tinted.pointColor(state.history[0]) == .primary)
+    }
+
+    @Test("Chart value range adds headroom around the band and readings") func chartValueRange() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.limits = 70 ... 180
+        state.history = [ComplicationPoint(timestamp: 0, glucose: 100)]
+        #expect(state.chartValueRange == 37 ... 213)
+        state.history = [ComplicationPoint(timestamp: 0, glucose: 300)]
+        #expect(state.chartValueRange == 37 ... 333)
+        state.history = [ComplicationPoint(timestamp: 0, glucose: 45), ComplicationPoint(timestamp: 1, glucose: 300)]
+        #expect(state.chartValueRange == 12 ... 333)
+        state.limits = 80 ... 160
+        state.history = []
+        #expect(state.chartValueRange == 56 ... 184)
+    }
+
+    @Test("Watch chart range follows Loop's rule: 75-150 minimum, widened, 25 mg/dL steps") func loopStyleWatchChartRange() {
+        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: []).domain == 75 ... 150)
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [110, 120]).domain == 50 ... 200)
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [55, 262]).domain == 50 ... 275)
+        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: [100, 140]).domain == 75 ... 150)
+        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: [-20, 100]).domain == 0 ... 150)
+        #expect(WatchChartRange(isMmol: true, low: 3.9, high: 10, values: [6.2]).domain == 3 ... 10)
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: []).band == 70 ... 180)
+        #expect(WatchChartRange(isMmol: false, low: 180, high: 70, values: []).band == nil)
     }
 
     @Test("Static ring stops are Trio's three bands with edges at the limits") func staticRingStops() {
@@ -385,7 +415,7 @@ import WatchConnectivity
         let rendering = ComplicationRendering(referenceDate: now, isPlaceholder: true)
         let model = ComplicationModel(kind: .gauge, state: state, rendering: rendering)
         #expect(model.gaugeValue == (45.0 + 290.0) / 2)
-        #expect(model.gaugeGradient == Gradient(colors: [ComplicationModel.staleText, ComplicationModel.staleText]))
+        #expect(model.gaugeColor == ComplicationModel.staleText)
         #expect(state.history.isEmpty)
         #expect(state.trendArrow == "")
         #expect(Color(complicationHex: "#4cd964") != nil)
@@ -494,7 +524,7 @@ import WatchConnectivity
         let model = makeModel(kind, state, at: now.addingTimeInterval(10 * 60 + 1))
         #expect([model.glucoseText, model.iobText, model.cobText] == ["--", "--", "--"])
         #expect([model.glucoseColor, model.valueColor] == [ComplicationModel.staleText, ComplicationModel.staleText])
-        #expect(model.gaugeGradient == Gradient(colors: [ComplicationModel.staleText, ComplicationModel.staleText]))
+        #expect(model.gaugeColor == ComplicationModel.staleText)
     }
 
     @Test("No app group without a resolved AppGroupID") func appGroupNeedsResolvedID() {

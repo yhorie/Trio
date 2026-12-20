@@ -84,7 +84,6 @@ struct ComplicationRendering {
 }
 
 struct ComplicationModel {
-    static let neutralRing = Gradient(colors: [.white, .white])
     static let staleText = Color(white: 0.65)
     static let loopGreen = Color(complicationHex: "#6FCF97") ?? .green
     static let loopYellow = Color(complicationHex: "#FFC145") ?? .yellow
@@ -207,15 +206,17 @@ struct ComplicationModel {
         displayedState.gaugeValue ?? (displayedState.gaugeRange.lowerBound + displayedState.gaugeRange.upperBound) / 2
     }
 
-    var gaugeGradient: Gradient {
-        if isStale || !fullColor || displayedState.gaugeValue == nil {
-            return Gradient(colors: [Self.staleText, Self.staleText])
-        }
-        let stops = (displayedState.ringStops ?? []).compactMap { stop in
-            Color(complicationHex: stop.colorHex).map { Gradient.Stop(color: $0, location: stop.location) }
-        }
-        guard !stops.isEmpty else { return Self.neutralRing }
-        return Gradient(stops: stops)
+    /// One solid colour for the ring: the latest reading's colour on Trio's chart (no rainbow gradient).
+    var gaugeColor: Color {
+        if isStale || !fullColor || displayedState.gaugeValue == nil { return Self.staleText }
+        return pointColor(displayedState.history.last)
+    }
+
+    /// A reading's colour on Trio's chart; falls back to the glucose text colour.
+    func pointColor(_ point: ComplicationPoint?) -> Color {
+        if isStale { return Self.staleText }
+        guard fullColor else { return .primary }
+        return point?.colorHex.flatMap { Color(complicationHex: $0) } ?? glucoseColor
     }
 }
 
@@ -233,7 +234,7 @@ private struct GlucoseRingGauge: View {
                 .foregroundStyle(model.glucoseTextColor)
         }
         .gaugeStyle(.accessoryCircular)
-        .tint(model.gaugeGradient)
+        .tint(model.gaugeColor)
     }
 }
 
@@ -361,7 +362,7 @@ struct ComplicationCornerLabel: View {
             } maximumValueLabel: {
                 Text(model.displayedState.gaugeRange.upperBound, format: .number.precision(.fractionLength(0)))
             }
-            .tint(model.gaugeGradient)
+            .tint(model.gaugeColor)
         case .iob:
             Text(
                 model.isStale || model.isLoopStale
@@ -564,15 +565,17 @@ private struct ComplicationChartScale {
 struct ComplicationSparkline: View {
     let model: ComplicationModel
 
+    /// Shaded low-high band like Loop's complication, in Trio's in-range green.
+    private var bandColor: Color {
+        if model.isStale { return Color.gray.opacity(0.25) }
+        guard model.fullColor else { return Color.primary.opacity(0.2) }
+        return Color(hue: 120.0 / 360.0, saturation: 0.6, brightness: 0.9).opacity(0.3)
+    }
+
     private var history: [ComplicationPoint] { model.displayedState.history }
     private var band: ClosedRange<Double> { model.displayedState.inRangeBand }
 
-    private var valueRange: ClosedRange<Double> {
-        let values = history.map(\.glucose)
-        let lowest = min(values.min() ?? band.lowerBound, band.lowerBound)
-        let highest = max(values.max() ?? band.upperBound, band.upperBound)
-        return lowest ... max(highest, lowest + model.displayedState.chartMinimumSpan)
-    }
+    private var valueRange: ClosedRange<Double> { model.displayedState.chartValueRange }
 
     private var timeRange: ClosedRange<TimeInterval> {
         let end = model.displayedState.date.timeIntervalSince1970
@@ -594,21 +597,21 @@ struct ComplicationSparkline: View {
 
     @ViewBuilder private func chart(scale: ComplicationChartScale) -> some View {
         inRangeBand(scale: scale)
-        Path { $0.addLines(history.map(scale.position(of:))) }
-            .stroke(model.glucoseColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-        if let latest = history.last {
+        // Loop-style: one dot per reading in Trio's own colour, the latest a little larger.
+        ForEach(Array(history.enumerated()), id: \.offset) { index, point in
+            let size: CGFloat = index == history.count - 1 ? 4.5 : 2.5
             Circle()
-                .fill(model.glucoseColor)
-                .frame(width: 4, height: 4)
-                .position(scale.position(of: latest))
+                .fill(model.pointColor(point))
+                .frame(width: size, height: size)
+                .position(scale.position(of: point))
         }
     }
 
     private func inRangeBand(scale: ComplicationChartScale) -> some View {
         let top = scale.verticalPosition(of: band.upperBound)
         let bottom = scale.verticalPosition(of: band.lowerBound)
-        return Rectangle()
-            .fill(Color.primary.opacity(model.fullColor ? 0.12 : 0.2))
+        return RoundedRectangle(cornerRadius: 2)
+            .fill(bandColor)
             .frame(width: scale.size.width, height: max(1, bottom - top))
             .position(x: scale.size.width / 2, y: (top + bottom) / 2)
     }
@@ -672,7 +675,7 @@ struct ComplicationPreview: View {
         if kind == .gauge {
             Gauge(value: model.gaugeValue, in: state.gaugeRange) { EmptyView() }
                 .gaugeStyle(.accessoryLinear)
-                .tint(model.gaugeGradient)
+                .tint(model.gaugeColor)
                 .frame(width: 56)
         } else {
             ComplicationCornerLabel(model: model)

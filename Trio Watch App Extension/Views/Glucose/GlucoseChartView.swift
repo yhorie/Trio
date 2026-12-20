@@ -49,7 +49,9 @@ struct GlucoseChartView: View {
 
     private var filteredValues: [(date: Date, glucose: Double, color: Color)] {
         let cutoffDate = Date().addingTimeInterval(pastOffset)
-        return glucoseValues.filter { $0.date >= cutoffDate }
+        // Not `Date >=`: see the staleness gate in WatchState (missing on watchOS 27.2 beta).
+        let cutoff = cutoffDate.timeIntervalSince1970
+        return glucoseValues.filter { $0.date.timeIntervalSince1970 >= cutoff }
     }
 
     struct ForecastConePoint: Identifiable {
@@ -110,40 +112,21 @@ struct GlucoseChartView: View {
         }
     }
 
-    private var yAxisBounds: (min: Double, max: Double)? {
-        let values = filteredValues.map(\.glucose) +
-            forecastConePoints.flatMap { [$0.min, $0.max] } +
-            forecastLinePoints.map(\.value)
-
-        guard let minValue = values.min(),
-              let maxValue = values.max()
-        else {
-            return nil
-        }
-        return (minValue, maxValue)
+    private var yRange: WatchChartRange {
+        WatchChartRange(
+            isMmol: state.glucoseRange.isMmol,
+            low: state.lowGlucoseLimit,
+            high: state.highGlucoseLimit,
+            values: filteredValues.map(\.glucose) +
+                forecastConePoints.flatMap { [$0.min, $0.max] } +
+                forecastLinePoints.map(\.value)
+        )
     }
 
-    private var yAxisDomain: ClosedRange<Double> {
-        guard let bounds = yAxisBounds else { return 0 ... 1 }
-        let padding = max((bounds.max - bounds.min) * 0.20, 10)
-        return (bounds.min - padding) ... (bounds.max + padding)
-    }
+    private var yAxisDomain: ClosedRange<Double> { yRange.domain }
 
-    private var yAxisValues: [Double] {
-        guard let bounds = yAxisBounds else { return [] }
-        guard bounds.min != bounds.max else { return [bounds.min] }
-        let middle = roundedUpMiddle(for: bounds)
-        return [bounds.min, middle, bounds.max].reduce(into: [Double]()) { values, value in
-            guard !values.contains(where: { abs($0 - value) < 0.0001 }) else { return }
-            values.append(value)
-        }
-    }
-
-    private func roundedUpMiddle(for bounds: (min: Double, max: Double)) -> Double {
-        let step = bounds.max < 40 ? 0.1 : 1
-        let middle = (bounds.min + bounds.max) / 2
-        return ceil(middle / step) * step
-    }
+    /// Like Loop: label only the top and bottom of the scale.
+    private var yAxisValues: [Double] { [yAxisDomain.lowerBound, yAxisDomain.upperBound] }
 
     private func formattedYAxisLabel(for glucose: Double) -> String {
         glucose < 40 ? String(format: "%.1f", glucose) : "\(Int(glucose))"
@@ -156,6 +139,19 @@ struct GlucoseChartView: View {
                 Text("Check phone and CGM connectivity.").font(.caption)
             } else {
                 Chart {
+                    if let band = yRange.band {
+                        RectangleMark(
+                            xStart: .value("Start", xAxisDomain.lowerBound),
+                            xEnd: .value("End", xAxisDomain.upperBound),
+                            yStart: .value("Low", band.lowerBound),
+                            yEnd: .value("High", band.upperBound)
+                        )
+                        .foregroundStyle(
+                            Color(hue: 120.0 / 360.0, saturation: 0.6, brightness: 0.9)
+                                .opacity(0.3)
+                        ) // Trio in-range green, Loop-style band
+                    }
+
                     ForEach(filteredValues, id: \.date) { reading in
                         PointMark(
                             x: .value("Time", reading.date),
@@ -200,9 +196,6 @@ struct GlucoseChartView: View {
                 .chartYAxisLabel("\(timeWindow.rawValue) h", alignment: .topLeading)
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: yAxisValues) { value in
-                        AxisGridLine(stroke: .init(lineWidth: 0.65, dash: [2, 3]))
-                            .foregroundStyle(Color.white.opacity(0.25))
-
                         AxisValueLabel {
                             if let glucose = value.as(Double.self) {
                                 Text(formattedYAxisLabel(for: glucose))

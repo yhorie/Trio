@@ -464,7 +464,9 @@ import WidgetKit
         // Wall-clock staleness gate. Drops the queued backlog cheaply when
         // the watch app wakes after long disuse; without it, every payload
         // schedules merge + UI work.
-        guard date >= Date().addingTimeInterval(-Self.maxAcceptableMessageAgeInMinutes) else {
+        // Compared as TimeInterval: Swift picks a weak-linked `Date.>=` that watchOS 27.2 beta
+        // (24S5091f) does not export, so calling it jumps to address 0 and kills the app.
+        guard timestamp >= Date().addingTimeInterval(-Self.maxAcceptableMessageAgeInMinutes).timeIntervalSince1970 else {
             if WatchLogger.shared.shouldLog("staleState") {
                 WatchLogger.shared.debug(.data, "Stale watch state from \(date) skipped")
             }
@@ -1168,10 +1170,17 @@ extension WatchState {
 
     private func complicationHistory(until end: Date) -> [ComplicationPoint] {
         let from = end.addingTimeInterval(-ComplicationState.chartWindow)
-        let recent = glucoseValues.filter { $0.date >= from }
+        let fromInterval = from.timeIntervalSince1970 // not `Date >=`, see the staleness gate above
+        let recent = glucoseValues.filter { $0.date.timeIntervalSince1970 >= fromInterval }
         let step = max(1, Int((Double(recent.count) / Self.maxComplicationHistoryPoints).rounded(.up)))
         return recent.enumerated()
             .filter { $0.offset % step == 0 || $0.offset == recent.count - 1 }
-            .map { ComplicationPoint(timestamp: $0.element.date.timeIntervalSince1970, glucose: $0.element.glucose) }
+            .map {
+                ComplicationPoint(
+                    timestamp: $0.element.date.timeIntervalSince1970,
+                    glucose: $0.element.glucose,
+                    colorHex: $0.element.color.toHexString()
+                )
+            }
     }
 }
