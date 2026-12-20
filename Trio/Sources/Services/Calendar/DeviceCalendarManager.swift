@@ -168,7 +168,7 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
             do {
                 guard try await eventStore.requestFullAccessToEvents() else { return false }
             } catch {
-                warning(.service, "Device calendar: access not granted", error: error)
+                warning(.ui, "Device calendar: access not granted", error: error)
                 return false
             }
         }
@@ -268,9 +268,9 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
             try eventStore.save(event, span: .thisEvent, commit: true)
             eventIDs[key] = event.eventIdentifier
             syncedDates[key] = date
-            debug(.service, "Device calendar: \(key) set to \(date)")
+            debug(.ui, "Device calendar: \(key) set to \(date)")
         } catch {
-            warning(.service, "Device calendar: could not save \(key)", error: error)
+            warning(.ui, "Device calendar: could not save \(key)", error: error)
         }
     }
 
@@ -294,9 +294,9 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
         guard known == nil || !extras.isEmpty else { return adopted }
         for extra in extras {
             do { try eventStore.remove(extra, span: .thisEvent, commit: true) }
-            catch { warning(.service, "Device calendar: could not remove a duplicate \(kind.rawValue)", error: error) }
+            catch { warning(.ui, "Device calendar: could not remove a duplicate \(kind.rawValue)", error: error) }
         }
-        debug(.service, "Device calendar: adopted \(kind.rawValue) at \(adopted.startDate!), removed \(extras.count) copies")
+        debug(.ui, "Device calendar: adopted \(kind.rawValue) at \(adopted.startDate!), removed \(extras.count) copies")
         return adopted
     }
 }
