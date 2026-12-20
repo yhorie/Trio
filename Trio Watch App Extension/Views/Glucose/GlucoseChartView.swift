@@ -125,11 +125,18 @@ struct GlucoseChartView: View {
 
     private var yAxisDomain: ClosedRange<Double> { yRange.domain }
 
-    /// Like Loop: label only the top and bottom of the scale.
-    private var yAxisValues: [Double] { [yAxisDomain.lowerBound, yAxisDomain.upperBound] }
+    /// Round BG steps (25/50/100 mg/dL, 1/2/5 mmol/L) inside Loop's range.
+    private var yAxisValues: [Double] { yRange.gridValues }
+
+    private var hourStride: Int { WatchChartRange.hourStride(forWindowHours: timeWindow.rawValue) }
+
+    /// Light, Loop-like chart furniture: faint gridlines, labels at 80% like Loop's.
+    private static let gridStroke = StrokeStyle(lineWidth: 0.5)
+    private static let gridColor = Color.white.opacity(0.18)
+    private static let labelColor = Color.white.opacity(0.8)
 
     private func formattedYAxisLabel(for glucose: Double) -> String {
-        glucose < 40 ? String(format: "%.1f", glucose) : "\(Int(glucose))"
+        glucose.rounded() == glucose ? "\(Int(glucose))" : String(format: "%.1f", glucose)
     }
 
     var body: some View {
@@ -162,6 +169,11 @@ struct GlucoseChartView: View {
                     }
 
                     if state.showForecast {
+                        // Loop's dashed "now" line between history and forecast.
+                        RuleMark(x: .value("Now", Date()))
+                            .lineStyle(StrokeStyle(lineWidth: 0.75, dash: [4, 3]))
+                            .foregroundStyle(Color.white.opacity(0.45))
+
                         if state.isForecastCone {
                             ForEach(forecastConePoints) { pt in
                                 AreaMark(
@@ -191,16 +203,25 @@ struct GlucoseChartView: View {
                     "uam": Color.UAM
                 ])
                 .chartLegend(.hidden)
-                .chartXAxis(.hidden)
+                .chartXAxis {
+                    AxisMarks(values: .stride(by: .hour, count: hourStride)) { _ in
+                        AxisGridLine(stroke: Self.gridStroke)
+                            .foregroundStyle(Self.gridColor)
+                        AxisValueLabel(format: .dateTime.hour(), anchor: .top)
+                            .font(.caption2)
+                            .foregroundStyle(Self.labelColor)
+                    }
+                }
                 .chartXScale(domain: xAxisDomain)
-                .chartYAxisLabel("\(timeWindow.rawValue) h", alignment: .topLeading)
                 .chartYAxis {
                     AxisMarks(position: .trailing, values: yAxisValues) { value in
+                        AxisGridLine(stroke: Self.gridStroke)
+                            .foregroundStyle(Self.gridColor)
                         AxisValueLabel {
                             if let glucose = value.as(Double.self) {
                                 Text(formattedYAxisLabel(for: glucose))
                                     .font(.caption2)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(Self.labelColor)
                             }
                         }
                     }
@@ -213,6 +234,13 @@ struct GlucoseChartView: View {
                                 .fill(Color.clear)
                         )
                         .clipShape(RoundedRectangle(cornerRadius: 12))
+                }
+                .overlay(alignment: .topLeading) {
+                    // Loop's hours label, top-left inside the plot; tap cycles 3/6/12/24 h.
+                    Text("\(timeWindow.rawValue) h")
+                        .font(.caption2)
+                        .foregroundStyle(Self.labelColor)
+                        .padding(.leading, 3)
                 }
                 .frame(maxHeight: .infinity)
             }

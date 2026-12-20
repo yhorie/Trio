@@ -334,6 +334,16 @@ import WatchConnectivity
         #expect(WatchChartRange(isMmol: false, low: 180, high: 70, values: []).band == nil)
     }
 
+    @Test("Watch chart gridlines sit on round steps, at most about five") func watchChartGrid() {
+        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: []).gridValues == [75, 100, 125, 150])
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [110]).gridValues == [50, 100, 150, 200])
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [55, 262]).gridValues == [50, 100, 150, 200, 250])
+        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [40, 390]).gridValues == [100, 200, 300, 400])
+        #expect(WatchChartRange(isMmol: true, low: 3.9, high: 10, values: [6.2]).gridValues == [4, 6, 8, 10])
+        #expect(WatchChartRange(isMmol: true, low: nil, high: nil, values: []).gridValues == [4, 5, 6, 7, 8])
+        #expect([3, 6, 12, 24].map(WatchChartRange.hourStride(forWindowHours:)) == [1, 2, 4, 6])
+    }
+
     @Test("Static ring stops are Trio's three bands with edges at the limits") func staticRingStops() {
         let stops = complicationRingStops(
             highGlucoseColorValue: 180,

@@ -96,6 +96,36 @@ struct WatchChartRange {
         return max(0, (lowest / increment).rounded(.down) * increment) ... (highest / increment).rounded(.up) * increment
     }
 
+    /// Round label/gridline step: the smallest of 25/50/100 mg/dL (1/2/5 mmol/L) that keeps
+    /// the scale to about five labels on a watch screen.
+    var gridStep: Double {
+        let span = domain.upperBound - domain.lowerBound
+        let steps: [Double] = isMmol ? [1, 2, 5] : [25, 50, 100]
+        return steps.first { span / $0 <= 5 } ?? steps[steps.count - 1]
+    }
+
+    /// Y-axis labels and horizontal gridlines: every multiple of `gridStep` inside the domain.
+    var gridValues: [Double] {
+        let step = gridStep
+        var value = (domain.lowerBound / step).rounded(.up) * step
+        var values: [Double] = []
+        while value <= domain.upperBound + step * 1E-9 {
+            values.append(value)
+            value += step
+        }
+        return values
+    }
+
+    /// Hours between time labels: 1 h for 3 h, 2 h for 6 h, 4 h for 12 h, 6 h for 24 h windows.
+    static func hourStride(forWindowHours hours: Int) -> Int {
+        switch hours {
+        case ...3: return 1
+        case ...6: return 2
+        case ...12: return 4
+        default: return 6
+        }
+    }
+
     /// The user's low-high limits, shaded behind the readings like Loop's target band.
     var band: ClosedRange<Double>? {
         guard let low, let high, low.isFinite, high.isFinite, low < high else { return nil }
