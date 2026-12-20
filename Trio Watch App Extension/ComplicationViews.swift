@@ -5,6 +5,7 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
     case gauge
     case iob
     case chart
+    case loop
 
     var id: String { rawValue }
 
@@ -14,6 +15,7 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
         case .gauge: return "TrioGaugeComplication"
         case .iob: return "TrioIobComplication"
         case .chart: return "TrioChartComplication"
+        case .loop: return "TrioLoopComplication"
         }
     }
 
@@ -23,6 +25,7 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
         case .gauge: return String(localized: "Trio Gauge", comment: "Name of the glucose ring watch complication")
         case .iob: return String(localized: "Trio IOB", comment: "Name of the insulin on board watch complication")
         case .chart: return String(localized: "Trio Chart", comment: "Name of the glucose chart watch complication")
+        case .loop: return String(localized: "Trio Loop", comment: "Name of the loop status watch complication")
         }
     }
 
@@ -48,6 +51,11 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
                 localized: "Glucose, the Small Line and IOB next to the last three hours of readings. Rectangular slots only.",
                 comment: "Description of the glucose chart watch complication"
             )
+        case .loop:
+            return String(
+                localized: "Shows if Trio is looping. Green: looped in the last 5 minutes. Yellow: up to 10 minutes ago. Red: longer ago. Below is the time of the last loop.",
+                comment: "Description of the loop status watch complication"
+            )
         }
     }
 
@@ -56,7 +64,8 @@ enum ComplicationKind: String, CaseIterable, Identifiable {
         case .chart: return [.rectangular]
         case .gauge: return [.corner, .circular, .rectangular]
         case .glucose,
-             .iob: return [.corner, .circular, .rectangular, .inline]
+             .iob,
+             .loop: return [.corner, .circular, .rectangular, .inline]
         }
     }
 }
@@ -75,6 +84,12 @@ struct ComplicationRendering {
 }
 
 struct ComplicationModel {
+    static let neutralRing = Gradient(colors: [.white, .white])
+    static let staleText = Color(white: 0.65)
+    static let loopGreen = Color(complicationHex: "#6FCF97") ?? .green
+    static let loopYellow = Color(complicationHex: "#FFC145") ?? .yellow
+    static let loopRed = Color(complicationHex: "#EB5757") ?? .red
+
     let kind: ComplicationKind
     let displayedState: ComplicationState
     let isStale: Bool
@@ -102,11 +117,18 @@ struct ComplicationModel {
     }
 
     var glucoseColor: Color {
-        if isStale { return .gray }
+        if isStale { return Self.staleText }
         return fullColor ? displayedState.glucoseColor : .primary
     }
 
-    var valueColor: Color { isStale || isLoopStale || isLoopUnknown ? .gray : .primary }
+    var glucoseTextColor: Color {
+        if isStale { return Self.staleText }
+        return fullColor && !displayedState.isMonochrome ? displayedState.glucoseColor : .primary
+    }
+
+    var valueColor: Color { isStale || isLoopStale || isLoopUnknown ? Self.staleText : .primary }
+
+    var loopLineColor: Color { isLoopStale || isLoopUnknown ? Self.staleText : .primary }
 
     var statusLine: String {
         if isStale { return ageText }
@@ -114,7 +136,7 @@ struct ComplicationModel {
         return "COB \(displayedState.cob)"
     }
 
-    var dimColor: Color { isStale ? .gray : .secondary }
+    var dimColor: Color { isStale ? Self.staleText : .primary }
 
     var trendArrow: String { isStale ? "" : displayedState.trendArrow }
 
@@ -126,13 +148,39 @@ struct ComplicationModel {
         trendArrow.isEmpty ? glucoseText : "\(glucoseText)\(trendArrow)"
     }
 
+    var glucoseWithArrowText: Text {
+        Text(glucoseText).foregroundStyle(glucoseTextColor) + Text(trendArrow).foregroundStyle(.primary)
+    }
+
     var cornerMainText: String {
         switch kind {
         case .iob: return displayedState.iob
         case .gauge: return glucoseText
         case .chart,
              .glucose: return glucoseWithArrow
+        case .loop: return loopTimeText
         }
+    }
+
+    var loopFreshness: ComplicationState.LoopFreshness {
+        displayedState.loopFreshness(at: referenceDate)
+    }
+
+    var loopColor: Color {
+        switch loopFreshness {
+        case .fresh: return Self.loopGreen
+        case .late: return Self.loopYellow
+        case .overdue: return Self.loopRed
+        case .unknown: return Self.staleText
+        }
+    }
+
+    /// The slash tells red from green without color.
+    var loopSymbol: String { loopFreshness == .overdue ? "iphone.slash" : "iphone" }
+
+    var loopTimeText: String {
+        guard let time = displayedState.loopTime(at: referenceDate) else { return ComplicationState.missingValue }
+        return time.formatted(.timeOfDay.hour(.defaultDigits(amPM: .omitted)))
     }
 
     var ageText: String {
@@ -159,17 +207,15 @@ struct ComplicationModel {
         displayedState.gaugeValue ?? (displayedState.gaugeRange.lowerBound + displayedState.gaugeRange.upperBound) / 2
     }
 
-    /// One solid colour for the ring: the latest reading's colour on Trio's chart.
-    var gaugeColor: Color {
-        if isStale || !fullColor || displayedState.gaugeValue == nil { return .gray }
-        return pointColor(displayedState.history.last)
-    }
-
-    /// A reading's colour on Trio's chart; falls back to the glucose text colour.
-    func pointColor(_ point: ComplicationPoint?) -> Color {
-        if isStale { return .gray }
-        guard fullColor else { return .primary }
-        return point?.colorHex.flatMap { Color(complicationHex: $0) } ?? displayedState.glucoseColor
+    var gaugeGradient: Gradient {
+        if isStale || !fullColor || displayedState.gaugeValue == nil {
+            return Gradient(colors: [Self.staleText, Self.staleText])
+        }
+        let stops = (displayedState.ringStops ?? []).compactMap { stop in
+            Color(complicationHex: stop.colorHex).map { Gradient.Stop(color: $0, location: stop.location) }
+        }
+        guard !stops.isEmpty else { return Self.neutralRing }
+        return Gradient(stops: stops)
     }
 }
 
@@ -184,10 +230,10 @@ private struct GlucoseRingGauge: View {
             Text(model.glucoseText)
                 .font(.system(size: fontSize, weight: .bold))
                 .minimumScaleFactor(0.5)
-                .foregroundStyle(model.glucoseColor)
+                .foregroundStyle(model.glucoseTextColor)
         }
         .gaugeStyle(.accessoryCircular)
-        .tint(model.gaugeColor)
+        .tint(model.gaugeGradient)
     }
 }
 
@@ -222,6 +268,8 @@ struct ComplicationCircularContent: View {
                 GlucoseRingGauge(model: model, fontSize: 16)
             case .iob:
                 iob
+            case .loop:
+                loop
             }
         }
         .fontDesign(.rounded)
@@ -229,11 +277,24 @@ struct ComplicationCircularContent: View {
         .minimumScaleFactor(0.6)
     }
 
+    private var loop: some View {
+        VStack(spacing: 0) {
+            Text("Loop")
+                .font(.system(size: 9, weight: .semibold))
+            Image(systemName: model.loopSymbol)
+                .font(.system(size: 18, weight: .semibold))
+                .foregroundStyle(model.loopColor)
+            Text(model.loopTimeText)
+                .font(.system(size: 11, weight: .semibold))
+        }
+        .padding(.horizontal, 2)
+    }
+
     private var glucose: some View {
         VStack(spacing: -2) {
             Text(model.glucoseText)
                 .font(.system(size: 22, weight: .bold))
-                .foregroundStyle(model.glucoseColor)
+                .foregroundStyle(model.glucoseTextColor)
             Text(model.secondaryText)
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(model.dimColor)
@@ -261,11 +322,27 @@ struct ComplicationCornerMain: View {
     let model: ComplicationModel
 
     var body: some View {
-        Text(model.cornerMainText)
-            .font(.system(size: 20, weight: .bold, design: .rounded))
-            .minimumScaleFactor(0.6)
-            .lineLimit(1)
-            .foregroundStyle(model.kind == .iob ? model.valueColor : model.glucoseColor)
+        Group {
+            switch model.kind {
+            case .loop:
+                Image(systemName: model.loopSymbol)
+                    .resizable()
+                    .scaledToFit()
+                    .fontWeight(.semibold)
+                    .foregroundStyle(model.loopColor)
+                    .padding(4)
+            case .iob:
+                Text(model.cornerMainText).foregroundStyle(model.valueColor)
+            case .gauge:
+                Text(model.cornerMainText).foregroundStyle(model.glucoseTextColor)
+            case .chart,
+                 .glucose:
+                model.glucoseWithArrowText
+            }
+        }
+        .font(.system(size: 20, weight: .bold, design: .rounded))
+        .minimumScaleFactor(0.6)
+        .lineLimit(1)
     }
 }
 
@@ -284,7 +361,7 @@ struct ComplicationCornerLabel: View {
             } maximumValueLabel: {
                 Text(model.displayedState.gaugeRange.upperBound, format: .number.precision(.fractionLength(0)))
             }
-            .tint(model.gaugeColor)
+            .tint(model.gaugeGradient)
         case .iob:
             Text(
                 model.isStale || model.isLoopStale
@@ -294,6 +371,8 @@ struct ComplicationCornerLabel: View {
         case .chart,
              .glucose:
             Text(model.cornerText)
+        case .loop:
+            Text("Loop \(model.loopTimeText)")
         }
     }
 }
@@ -312,6 +391,8 @@ struct ComplicationRectangularContent: View {
                 iob
             case .chart:
                 chart
+            case .loop:
+                loop
             }
         }
         .fontDesign(.rounded)
@@ -324,14 +405,14 @@ struct ComplicationRectangularContent: View {
         HStack(alignment: .firstTextBaseline, spacing: 4) {
             Text(model.glucoseText)
                 .font(.system(size: 24, weight: .bold))
-                .foregroundStyle(model.glucoseColor)
+                .foregroundStyle(model.glucoseTextColor)
             if !model.isStale {
                 Text(model.displayedState.trendArrow)
                     .font(.system(size: 18, weight: .semibold))
-                    .foregroundStyle(model.glucoseColor)
+                    .foregroundStyle(.primary)
                 Text(model.displayedState.delta)
                     .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(model.dimColor)
             }
         }
     }
@@ -339,7 +420,7 @@ struct ComplicationRectangularContent: View {
     private var ageLine: some View {
         Text("\(model.ageText) ago · loop \(model.displayedState.lastLoopTime)")
             .font(.system(size: 11))
-            .foregroundStyle(.secondary)
+            .foregroundStyle(model.dimColor)
     }
 
     private var glucose: some View {
@@ -378,26 +459,39 @@ struct ComplicationRectangularContent: View {
                 LabelledValue(model: model, label: "COB", value: model.cobText, size: 22)
             }
             HStack(spacing: 4) {
-                Text(model.glucoseWithArrow)
+                model.glucoseWithArrowText
                     .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(model.glucoseColor)
                 Text(
                     model.isStale
                         ? "\(model.ageText) ago"
                         : "\(model.displayedState.delta) · loop \(model.displayedState.lastLoopTime)"
                 )
                 .font(.system(size: 11))
-                .foregroundStyle(model.isLoopStale || model.isLoopUnknown ? Color.gray : Color.secondary)
+                .foregroundStyle(model.loopLineColor)
             }
+        }
+    }
+
+    private var loop: some View {
+        HStack(spacing: 8) {
+            Image(systemName: model.loopSymbol)
+                .font(.system(size: 30, weight: .semibold))
+                .foregroundStyle(model.loopColor)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Last loop")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(model.loopTimeText)
+                    .font(.system(size: 22, weight: .bold))
+            }
+            Spacer(minLength: 0)
         }
     }
 
     private var chart: some View {
         HStack(spacing: 6) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(model.glucoseWithArrow)
+                model.glucoseWithArrowText
                     .font(.system(size: 20, weight: .bold))
-                    .foregroundStyle(model.glucoseColor)
                 Text(model.secondaryTextBesideArrow)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(model.dimColor)
@@ -421,7 +515,11 @@ struct ComplicationInlineContent: View {
     let model: ComplicationModel
 
     var body: some View {
-        Text(text)
+        if model.kind == .loop {
+            Text(Image(systemName: model.loopSymbol)) + Text(" \(model.loopTimeText)")
+        } else {
+            Text(text)
+        }
     }
 
     private var text: String {
@@ -432,7 +530,8 @@ struct ComplicationInlineContent: View {
                 : "IOB \(model.iobText) · COB \(model.cobText) · \(model.glucoseWithArrow)"
         case .chart,
              .gauge,
-             .glucose:
+             .glucose,
+             .loop:
             return model.isStale
                 ? "\(model.glucoseText) · \(model.ageText) ago"
                 : "\(model.glucoseWithArrow) \(model.displayedState.delta) · IOB \(model.displayedState.iob)"
@@ -468,14 +567,11 @@ struct ComplicationSparkline: View {
     private var history: [ComplicationPoint] { model.displayedState.history }
     private var band: ClosedRange<Double> { model.displayedState.inRangeBand }
 
-    private var valueRange: ClosedRange<Double> { model.displayedState.chartValueRange }
-
-    /// Trio's in-range green (hue 120°), shaded like Loop's target band.
-    private static let bandColor = Color(hue: 120.0 / 360.0, saturation: 0.6, brightness: 0.9)
-
-    private var bandFill: Color {
-        if model.isStale { return Color.gray.opacity(0.25) }
-        return model.fullColor ? Self.bandColor.opacity(0.3) : Color.primary.opacity(0.2)
+    private var valueRange: ClosedRange<Double> {
+        let values = history.map(\.glucose)
+        let lowest = min(values.min() ?? band.lowerBound, band.lowerBound)
+        let highest = max(values.max() ?? band.upperBound, band.upperBound)
+        return lowest ... max(highest, lowest + model.displayedState.chartMinimumSpan)
     }
 
     private var timeRange: ClosedRange<TimeInterval> {
@@ -490,7 +586,7 @@ struct ComplicationSparkline: View {
             } else {
                 Text("no data")
                     .font(.system(size: 10, design: .rounded))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(ComplicationModel.staleText)
                     .frame(width: geometry.size.width, height: geometry.size.height)
             }
         }
@@ -498,20 +594,21 @@ struct ComplicationSparkline: View {
 
     @ViewBuilder private func chart(scale: ComplicationChartScale) -> some View {
         inRangeBand(scale: scale)
-        ForEach(Array(history.enumerated()), id: \.offset) { index, point in
-            let size: CGFloat = index == history.count - 1 ? 4.5 : 2.5
+        Path { $0.addLines(history.map(scale.position(of:))) }
+            .stroke(model.glucoseColor, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
+        if let latest = history.last {
             Circle()
-                .fill(model.pointColor(point))
-                .frame(width: size, height: size)
-                .position(scale.position(of: point))
+                .fill(model.glucoseColor)
+                .frame(width: 4, height: 4)
+                .position(scale.position(of: latest))
         }
     }
 
     private func inRangeBand(scale: ComplicationChartScale) -> some View {
         let top = scale.verticalPosition(of: band.upperBound)
         let bottom = scale.verticalPosition(of: band.lowerBound)
-        return RoundedRectangle(cornerRadius: 2)
-            .fill(bandFill)
+        return Rectangle()
+            .fill(Color.primary.opacity(model.fullColor ? 0.12 : 0.2))
             .frame(width: scale.size.width, height: max(1, bottom - top))
             .position(x: scale.size.width / 2, y: (top + bottom) / 2)
     }
@@ -522,26 +619,31 @@ struct ComplicationPreview: View {
     let slot: ComplicationSlot
     let state: ComplicationState
 
+    private static let watchBackground = Color(white: 0.12)
+
     private var model: ComplicationModel {
         ComplicationModel(kind: kind, state: state, rendering: ComplicationRendering(referenceDate: state.date))
     }
 
     var body: some View {
-        switch slot {
-        case .circular:
-            circular
-        case .rectangular:
-            rectangular
-        case .corner:
-            corner
-        case .inline:
-            EmptyView()
+        Group {
+            switch slot {
+            case .circular:
+                circular
+            case .rectangular:
+                rectangular
+            case .corner:
+                corner
+            case .inline:
+                EmptyView()
+            }
         }
+        .environment(\.colorScheme, .dark)
     }
 
     private var circular: some View {
         ZStack {
-            Circle().fill(Color.white.opacity(0.14))
+            Circle().fill(Self.watchBackground)
             ComplicationCircularContent(model: model)
                 .padding(4)
         }
@@ -553,7 +655,7 @@ struct ComplicationPreview: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
             .frame(width: 172, height: 66)
-            .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.14)))
+            .background(RoundedRectangle(cornerRadius: 12).fill(Self.watchBackground))
     }
 
     private var corner: some View {
@@ -563,14 +665,14 @@ struct ComplicationPreview: View {
         }
         .padding(6)
         .frame(width: 80, height: 66)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.white.opacity(0.14)))
+        .background(RoundedRectangle(cornerRadius: 12).fill(Self.watchBackground))
     }
 
     @ViewBuilder private var cornerLabel: some View {
         if kind == .gauge {
             Gauge(value: model.gaugeValue, in: state.gaugeRange) { EmptyView() }
                 .gaugeStyle(.accessoryLinear)
-                .tint(model.gaugeColor)
+                .tint(model.gaugeGradient)
                 .frame(width: 56)
         } else {
             ComplicationCornerLabel(model: model)

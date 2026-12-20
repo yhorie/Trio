@@ -5,13 +5,10 @@ import SwiftUI
 struct ComplicationPoint: Codable, Equatable {
     var timestamp: TimeInterval
     var glucose: Double
-    /// The reading's colour on Trio's own glucose chart (phone and watch app).
-    var colorHex: String? = nil
 
     private enum CodingKeys: String, CodingKey {
         case timestamp = "t"
         case glucose = "v"
-        case colorHex = "c"
     }
 }
 
@@ -19,6 +16,7 @@ struct ComplicationSlotSettings {
     var cornerValue = WatchComplicationDefaults.cornerValue
     var secondaryValue = WatchComplicationDefaults.secondaryValue
     var staleMinutes = WatchComplicationDefaults.staleMinutes
+    var colorMode = WatchComplicationDefaults.colorMode
 }
 
 struct ComplicationState: Codable, Equatable {
@@ -34,12 +32,14 @@ struct ComplicationState: Codable, Equatable {
     var cornerValue: WatchComplicationValue
     var secondaryValue: WatchComplicationValue
     var staleMinutes: Int
+    var colorMode: WatchComplicationColorMode?
 
     var units: String
     var glucoseValue: Double?
     var history: [ComplicationPoint]
     var loopDate: Date?
     var limits: ClosedRange<Double>?
+    var ringStops: [ComplicationRingStop]?
 
     static let missingValue = "--"
     static let defaultUnits = "mg/dL"
@@ -68,12 +68,14 @@ struct ComplicationState: Codable, Equatable {
         glucoseValue: nil,
         history: [],
         loopDate: nil,
-        limits: nil
+        limits: nil,
+        ringStops: nil
     )
 
     static func sample(
         units: String,
         settings: ComplicationSlotSettings = ComplicationSlotSettings(),
+        ringStops: [ComplicationRingStop]? = nil,
         date: Date = Date()
     ) -> ComplicationState {
         let mmol = Self.isMmol(units)
@@ -90,11 +92,13 @@ struct ComplicationState: Codable, Equatable {
             cornerValue: settings.cornerValue,
             secondaryValue: settings.secondaryValue,
             staleMinutes: settings.staleMinutes,
+            colorMode: settings.colorMode,
             units: units,
             glucoseValue: history.last?.glucose,
             history: history,
             loopDate: date.addingTimeInterval(-2 * 60),
-            limits: typicalBand(isMmol: mmol)
+            limits: typicalBand(isMmol: mmol),
+            ringStops: ringStops
         )
     }
 
@@ -120,6 +124,8 @@ struct ComplicationState: Codable, Equatable {
 
     var staleAfter: TimeInterval { TimeInterval(staleMinutes) * 60 }
 
+    var isMonochrome: Bool { colorMode == .monochrome }
+
     var gaugeRange: ClosedRange<Double> {
         isMmol ? WatchComplicationDefaults.gaugeRangeMmol : WatchComplicationDefaults.gaugeRangeMgdl
     }
@@ -130,17 +136,6 @@ struct ComplicationState: Codable, Equatable {
 
     var chartMinimumSpan: Double {
         isMmol ? 1 : 18
-    }
-
-    /// Glucose span of the chart: the target band plus every reading, with headroom above and below
-    /// so the shaded band sits inside the plot instead of filling it.
-    var chartValueRange: ClosedRange<Double> {
-        let band = inRangeBand
-        let values = history.map(\.glucose).filter(\.isFinite)
-        let lowest = min(values.min() ?? band.lowerBound, band.lowerBound)
-        let highest = max(values.max() ?? band.upperBound, band.upperBound)
-        let padding = max((band.upperBound - band.lowerBound) * 0.3, chartMinimumSpan)
-        return (lowest - padding) ... (highest + padding)
     }
 
     var gaugeValue: Double? {
@@ -182,6 +177,42 @@ struct ComplicationState: Codable, Equatable {
         return [date, loopDate]
             .compactMap { $0?.addingTimeInterval(staleAfter + 1) }
             .filter { $0 > now && $0 < end }
+    }
+
+    enum LoopFreshness {
+        case fresh
+        case late
+        case overdue
+        case unknown
+    }
+
+    private static let loopLag: TimeInterval = 30
+    private static let loopLateAfter: TimeInterval = 5 * 60
+    private static let loopOverdueAfter: TimeInterval = 10 * 60
+
+    /// As the loop status on the phone and in the watch app: green up to 5 minutes, yellow up to 10, red after.
+    func loopFreshness(at reference: Date) -> LoopFreshness {
+        guard let loopDate = loopDate else { return .unknown }
+        let age = reference.timeIntervalSince(loopDate) - Self.loopLag
+        if age <= Self.loopLateAfter { return .fresh }
+        if age <= Self.loopOverdueAfter { return .late }
+        return .overdue
+    }
+
+    func loopFreshnessTransitionDates(after now: Date, within span: TimeInterval) -> [Date] {
+        guard let loopDate = loopDate else { return [] }
+        let end = now.addingTimeInterval(span)
+        return [Self.loopLateAfter, Self.loopOverdueAfter]
+            .map { loopDate.addingTimeInterval(Self.loopLag + $0 + 1) }
+            .filter { $0 > now && $0 < end }
+    }
+
+    /// The last loop's time; none once it is older than a day, where a time of day alone misleads.
+    func loopTime(at reference: Date) -> Date? {
+        guard let loopDate = loopDate,
+              reference.timeIntervalSince(loopDate) <= TimeInterval(Self.maxLoopAgeMinutes) * 60
+        else { return nil }
+        return loopDate
     }
 
     func loopAgeText(at reference: Date) -> String {

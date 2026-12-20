@@ -23,17 +23,19 @@ import WatchConnectivity
         #expect(settings.watchComplicationCornerValue == WatchComplicationDefaults.cornerValue)
         #expect(settings.watchComplicationSecondaryValue == WatchComplicationDefaults.secondaryValue)
         #expect(settings.watchComplicationStaleMinutes == WatchComplicationDefaults.staleMinutes)
+        #expect(settings.watchComplicationColorMode == .color)
     }
 
     @Test("Stored complication settings decode") func settingsDecode() throws {
         let json = #"""
         {"watchComplicationCornerValue": "cob", "watchComplicationSecondaryValue": "loopAge",
-         "watchComplicationStaleMinutes": 30}
+         "watchComplicationStaleMinutes": 30, "watchComplicationColorMode": "monochrome"}
         """#
         let settings = try decodeSettings(json)
         #expect(settings.watchComplicationCornerValue == .cob)
         #expect(settings.watchComplicationSecondaryValue == .loopAge)
         #expect(settings.watchComplicationStaleMinutes == 30)
+        #expect(settings.watchComplicationColorMode == .monochrome)
     }
 
     @Test("Out-of-range stale minutes are clamped on decode") func staleMinutesClamped() throws {
@@ -121,11 +123,41 @@ import WatchConnectivity
         let state = ComplicationState.sample(units: "mg/dL", settings: settings, date: now)
         let fresh = makeModel(.glucose, state, at: now.addingTimeInterval(7 * 60))
         #expect(fresh.valueColor == .primary)
-        #expect(fresh.dimColor == .secondary)
+        #expect(fresh.dimColor == .primary)
         let stale = makeModel(.glucose, state, at: now.addingTimeInterval(11 * 60))
-        #expect(stale.glucoseColor == .gray)
-        #expect(stale.valueColor == .gray)
-        #expect(stale.dimColor == .gray)
+        #expect(stale.glucoseColor == ComplicationModel.staleText)
+        #expect(stale.valueColor == ComplicationModel.staleText)
+        #expect(stale.dimColor == ComplicationModel.staleText)
+    }
+
+    @Test("Monochrome keeps the glucose text white and the ring and chart coloured") func monochromeText() {
+        let stops = [
+            ComplicationRingStop(location: 0, colorHex: "#E65C5C"),
+            ComplicationRingStop(location: 1, colorHex: "#5CE65C")
+        ]
+        var state = ComplicationState.sample(units: "mg/dL", ringStops: stops, date: now)
+        state.glucoseColorHex = "#E65C5C"
+        let colored = makeModel(.gauge, state, at: now)
+        #expect(colored.glucoseTextColor == state.glucoseColor)
+        state.colorMode = .monochrome
+        let monochrome = makeModel(.gauge, state, at: now)
+        #expect(monochrome.glucoseTextColor == .primary)
+        #expect(monochrome.glucoseColor == state.glucoseColor)
+        #expect(monochrome.gaugeGradient == colored.gaugeGradient)
+    }
+
+    @Test("Snapshots saved before the colour mode decode as colour") func colorModeMissingDecodes() throws {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.colorMode = nil
+        let decoded = try JSONDecoder().decode(ComplicationState.self, from: JSONEncoder().encode(state))
+        #expect(!decoded.isMonochrome)
+    }
+
+    @Test("Colour mode travels to the watch in the payload") func colorModeInPayload() {
+        var state = WatchState(date: now)
+        state.complicationColorMode = .monochrome
+        let payload = BaseWatchManager.watchStateToDictionary(from: state)
+        #expect(payload[WatchMessageKeys.complicationColorMode] as? String == "monochrome")
     }
 
     @Test("A stale gauge replaces the glucose with dashes") func staleGauge() {
@@ -175,7 +207,7 @@ import WatchConnectivity
         let model = makeModel(.iob, state, at: now)
         #expect(!model.isStale)
         #expect(model.isLoopStale)
-        #expect(model.valueColor == .gray)
+        #expect(model.valueColor == ComplicationModel.staleText)
         #expect(model.statusLine == "loop 20 min")
         state.loopDate = nil
         #expect(!state.isLoopStale(at: now.addingTimeInterval(3600)))
@@ -213,7 +245,7 @@ import WatchConnectivity
         #expect(model.cobText == "--")
         #expect(model.displayedState.labelledText(for: .iob) == "IOB --")
         #expect(model.displayedState.plainText(for: .cob) == "--")
-        #expect(model.valueColor == .gray)
+        #expect(model.valueColor == ComplicationModel.staleText)
     }
 
     @Test("A missing loop date greys IOB and COB but keeps their values") func loopUnknown() {
@@ -224,7 +256,7 @@ import WatchConnectivity
         #expect(!model.isLoopStale)
         #expect(model.displayedState.iob == "1.25")
         #expect(model.iobText == "1.25 U")
-        #expect(model.valueColor == .gray)
+        #expect(model.valueColor == ComplicationModel.staleText)
         let rendering = ComplicationRendering(referenceDate: now, isPlaceholder: true)
         #expect(!ComplicationModel(kind: .iob, state: .placeholder, rendering: rendering).isLoopUnknown)
     }
@@ -238,55 +270,89 @@ import WatchConnectivity
         #expect(state.inRangeBand == 70 ... 180)
     }
 
-    @Test("Watch chart range follows Loop's rule: 75-150 minimum, widened, 25 mg/dL steps") func loopStyleWatchChartRange() {
-        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: []).domain == 75 ... 150)
-        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [110, 120]).domain == 50 ... 200)
-        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [55, 262]).domain == 50 ... 275)
-        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: [100, 140]).domain == 75 ... 150)
-        #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: [-20, 100]).domain == 0 ... 150)
-        #expect(WatchChartRange(isMmol: true, low: 3.9, high: 10, values: [6.2]).domain == 3 ... 10)
-        #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: []).band == 70 ... 180)
-        #expect(WatchChartRange(isMmol: false, low: 180, high: 70, values: []).band == nil)
+    @Test("Without ring stops the gauge ring is one neutral colour") func ringFallback() throws {
+        let state = ComplicationState.sample(units: "mg/dL", date: now)
+        #expect(state.ringStops == nil)
+        #expect(makeModel(.gauge, state, at: now).gaugeGradient == Gradient(colors: [.white, .white]))
+        var stored = try JSONSerialization.jsonObject(with: JSONEncoder().encode(state)) as? [String: Any]
+        stored?.removeValue(forKey: "ringStops")
+        let legacy = try JSONSerialization.data(withJSONObject: stored ?? [:])
+        let decoded = try JSONDecoder().decode(ComplicationState.self, from: legacy)
+        #expect(decoded.ringStops == nil)
+        #expect(makeModel(.gauge, decoded, at: now).gaugeGradient == Gradient(colors: [.white, .white]))
     }
 
-    @Test("Chart keeps headroom around the target band and stretches for excursions") func chartValueRange() {
-        var state = ComplicationState.sample(units: "mg/dL", date: now)
-        state.history = [ComplicationPoint(timestamp: 0, glucose: 110), ComplicationPoint(timestamp: 1, glucose: 120)]
-        #expect(state.chartValueRange == 37 ... 213)
-        state.history.append(ComplicationPoint(timestamp: 2, glucose: 300))
-        #expect(state.chartValueRange == 37 ... 333)
-        state.history.append(ComplicationPoint(timestamp: 3, glucose: 45))
-        #expect(state.chartValueRange == 12 ... 333)
-        state.limits = 80 ... 160
-        state.history = []
-        #expect(state.chartValueRange == 56 ... 184)
-    }
-
-    @Test("The gauge ring is one solid colour: the latest reading's colour on Trio's chart") func ringUsesTrioReadingColour() {
-        var state = ComplicationState.sample(units: "mg/dL", date: now)
-        #expect(makeModel(.gauge, state, at: now).gaugeColor == state.glucoseColor)
-        state.history[state.history.count - 1].colorHex = "#5CE65C"
-        #expect(makeModel(.gauge, state, at: now).gaugeColor == Color(complicationHex: "#5CE65C"))
+    @Test("The gauge ring draws the stops the phone sent") func ringFollowsPhoneStops() {
+        let stops = [
+            ComplicationRingStop(location: 0, colorHex: "#E65C5C"),
+            ComplicationRingStop(location: 0.5, colorHex: "#5CE65C"),
+            ComplicationRingStop(location: 1, colorHex: "#A35CE6")
+        ]
+        let state = ComplicationState.sample(units: "mmol/L", ringStops: stops, date: now)
+        let gradient = makeModel(.gauge, state, at: now).gaugeGradient
+        #expect(gradient.stops.map(\.location) == [0, 0.5, 1])
+        #expect(gradient.stops.map(\.color) == stops.compactMap { Color(complicationHex: $0.colorHex) })
         let tinted = ComplicationModel(
             kind: .gauge,
             state: state,
             rendering: ComplicationRendering(referenceDate: now, fullColor: false)
         )
-        #expect(tinted.gaugeColor == .gray)
-        #expect(makeModel(.gauge, state, at: now.addingTimeInterval(16 * 60)).gaugeColor == .gray)
+        #expect(tinted.gaugeGradient == Gradient(colors: [ComplicationModel.staleText, ComplicationModel.staleText]))
+        #expect(
+            makeModel(.gauge, state, at: now.addingTimeInterval(16 * 60))
+                .gaugeGradient == Gradient(colors: [ComplicationModel.staleText, ComplicationModel.staleText])
+        )
     }
 
-    @Test("Chart points keep each reading's Trio colour, and old snapshots still decode") func chartPointColours() throws {
-        var state = ComplicationState.sample(units: "mg/dL", date: now)
-        state.history[0].colorHex = "#E65C5C"
-        let model = makeModel(.chart, state, at: now)
-        #expect(model.pointColor(state.history[0]) == Color(complicationHex: "#E65C5C"))
-        #expect(model.pointColor(state.history[1]) == state.glucoseColor)
-        #expect(makeModel(.chart, state, at: now.addingTimeInterval(16 * 60)).pointColor(state.history[0]) == .gray)
-        let decoded = try JSONDecoder().decode(ComplicationState.self, from: JSONEncoder().encode(state))
-        #expect(decoded.history[0].colorHex == "#E65C5C")
-        let legacy = try JSONDecoder().decode(ComplicationPoint.self, from: Data(#"{"t":1,"v":100}"#.utf8))
-        #expect(legacy.colorHex == nil)
+    @Test("Static ring stops are Trio's three bands with edges at the limits") func staticRingStops() {
+        let stops = complicationRingStops(
+            highGlucoseColorValue: 180,
+            lowGlucoseColorValue: 70,
+            targetGlucose: 100,
+            glucoseColorScheme: .staticColor
+        )
+        let range = WatchComplicationDefaults.gaugeRangeMgdl
+        let lowEdge = (70 - range.lowerBound) / (range.upperBound - range.lowerBound)
+        let highEdge = (180 - range.lowerBound) / (range.upperBound - range.lowerBound)
+        #expect(stops.map(\.location) == [0, lowEdge, lowEdge, highEdge, highEdge, 1])
+        let low = Color.staticLow.toHexString()
+        let inRange = Color.staticInRange.toHexString()
+        let high = Color.staticHigh.toHexString()
+        #expect(stops.map(\.colorHex) == [low, low, inRange, inRange, high, high])
+    }
+
+    @Test("Dynamic ring stops match the reading colour along the gauge") func dynamicRingStops() {
+        let stops = complicationRingStops(
+            highGlucoseColorValue: 220,
+            lowGlucoseColorValue: 55,
+            targetGlucose: 100,
+            glucoseColorScheme: .dynamicColor
+        )
+        let range = WatchComplicationDefaults.gaugeRangeMgdl
+        #expect(stops.count == 13)
+        #expect(stops.first?.location == 0)
+        #expect(stops.last?.location == 1)
+        for stop in stops {
+            let glucose = Decimal(range.lowerBound + stop.location * (range.upperBound - range.lowerBound))
+            let expected = getDynamicGlucoseColor(
+                glucoseValue: glucose,
+                highGlucoseColorValue: 220,
+                lowGlucoseColorValue: 55,
+                targetGlucose: 100,
+                glucoseColorScheme: .dynamicColor
+            ).toHexString()
+            #expect(stop.colorHex == expected)
+        }
+        #expect(stops.first?.colorHex == Color.dynamicRed.toHexString())
+        #expect(stops.last?.colorHex == Color.dynamicPurple.toHexString())
+    }
+
+    @Test("Ring stops travel to the watch in the payload") func ringStopsInPayload() {
+        var state = WatchState(date: now)
+        state.complicationRingStops = [ComplicationRingStop(location: 0.25, colorHex: "#5CE65C")]
+        let payload = BaseWatchManager.watchStateToDictionary(from: state)
+        let sent = payload[WatchMessageKeys.complicationRingStops] as? [[String: Any]]
+        #expect(sent?.compactMap(ComplicationRingStop.init(payload:)) == state.complicationRingStops)
     }
 
     @Test("One trend arrow per layout", arguments: [WatchComplicationValue.delta, .iob]) func oneArrowPerLayout(
@@ -319,7 +385,7 @@ import WatchConnectivity
         let rendering = ComplicationRendering(referenceDate: now, isPlaceholder: true)
         let model = ComplicationModel(kind: .gauge, state: state, rendering: rendering)
         #expect(model.gaugeValue == (45.0 + 290.0) / 2)
-        #expect(model.gaugeColor == .gray)
+        #expect(model.gaugeGradient == Gradient(colors: [ComplicationModel.staleText, ComplicationModel.staleText]))
         #expect(state.history.isEmpty)
         #expect(state.trendArrow == "")
         #expect(Color(complicationHex: "#4cd964") != nil)
@@ -427,8 +493,8 @@ import WatchConnectivity
         let state = ComplicationState.sample(units: "mg/dL", settings: ComplicationSlotSettings(staleMinutes: 10), date: now)
         let model = makeModel(kind, state, at: now.addingTimeInterval(10 * 60 + 1))
         #expect([model.glucoseText, model.iobText, model.cobText] == ["--", "--", "--"])
-        #expect([model.glucoseColor, model.valueColor] == [.gray, .gray])
-        #expect(model.gaugeColor == .gray)
+        #expect([model.glucoseColor, model.valueColor] == [ComplicationModel.staleText, ComplicationModel.staleText])
+        #expect(model.gaugeGradient == Gradient(colors: [ComplicationModel.staleText, ComplicationModel.staleText]))
     }
 
     @Test("No app group without a resolved AppGroupID") func appGroupNeedsResolvedID() {
@@ -436,17 +502,6 @@ import WatchConnectivity
         #expect(ComplicationStore.appGroupID(from: "") == nil)
         #expect(ComplicationStore.appGroupID(from: "$(APP_GROUP_ID)") == nil)
         #expect(ComplicationStore.appGroupID(from: "group.org.example.trio") == "group.org.example.trio")
-    }
-
-    @Test("Requests inside the debounce window build the watch state once") func watchStateRequestsCoalesce() {
-        let scheduler = ManualScheduler()
-        var builds = 0
-        let updates = WatchStateUpdateCoalescer(interval: .seconds(2), scheduler: scheduler) { builds += 1 }
-        updates.request()
-        scheduler.advance(by: .seconds(1))
-        updates.request()
-        scheduler.advance(by: .seconds(2))
-        #expect(builds == 1)
     }
 
     @Test("Reloading clears its flag after reloading only installed data kinds") func complicationReloadClearsFlag() {
@@ -484,37 +539,36 @@ import WatchConnectivity
         state.loopDate = nil
         #expect(state.staleTransitionDates(after: now, within: 2 * 60 * 60).count == 1)
     }
-}
 
-private final class ManualScheduler: Scheduler {
-    typealias SchedulerTimeType = DispatchQueue.SchedulerTimeType
-    typealias Stride = SchedulerTimeType.Stride
-    private(set) var now = SchedulerTimeType(DispatchTime(uptimeNanoseconds: 1))
-    let minimumTolerance = Stride.zero
-    private var pending: [(dueDate: SchedulerTimeType, action: () -> Void)] = []
-
-    func schedule(options _: Never?, _ action: @escaping () -> Void) { action() }
-
-    func schedule(after date: SchedulerTimeType, tolerance _: Stride, options _: Never?, _ action: @escaping () -> Void) {
-        pending.append((date, action))
+    @Test("The loop turns from green to yellow to red") func loopFreshness() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.loopDate = now
+        #expect(makeModel(.loop, state, at: now.addingTimeInterval(5 * 60 + 30)).loopColor == ComplicationModel.loopGreen)
+        #expect(makeModel(.loop, state, at: now.addingTimeInterval(5 * 60 + 31)).loopColor == ComplicationModel.loopYellow)
+        let overdue = makeModel(.loop, state, at: now.addingTimeInterval(10 * 60 + 31))
+        #expect(overdue.loopColor == ComplicationModel.loopRed)
+        #expect(overdue.loopSymbol == "iphone.slash")
+        state.loopDate = nil
+        let unknown = makeModel(.loop, state, at: now)
+        #expect(unknown.loopColor == ComplicationModel.staleText)
+        #expect(unknown.loopSymbol == "iphone")
+        #expect(unknown.loopTimeText == "--")
     }
 
-    func schedule(
-        after date: SchedulerTimeType,
-        interval _: Stride,
-        tolerance _: Stride,
-        options _: Never?,
-        _ action: @escaping () -> Void
-    ) -> Cancellable {
-        pending.append((date, action))
-        return AnyCancellable {}
+    @Test("Timeline has an entry when the loop turns yellow and red") func loopFreshnessTransitionDates() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.loopDate = now.addingTimeInterval(-2 * 60)
+        let dates = state.loopFreshnessTransitionDates(after: now, within: 2 * 60 * 60)
+        #expect(dates == [now.addingTimeInterval(3 * 60 + 31), now.addingTimeInterval(8 * 60 + 31)])
+        state.loopDate = nil
+        #expect(state.loopFreshnessTransitionDates(after: now, within: 2 * 60 * 60).isEmpty)
     }
 
-    func advance(by interval: Stride) {
-        now = now.advanced(by: interval)
-        let due = pending.filter { $0.dueDate <= now }
-        pending.removeAll { $0.dueDate <= now }
-        due.forEach { $0.action() }
+    @Test("The last loop's time hides once it is a day old") func loopTimeHidesAfterADay() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.loopDate = now
+        #expect(makeModel(.loop, state, at: now.addingTimeInterval(60)).loopTimeText != "--")
+        #expect(makeModel(.loop, state, at: now.addingTimeInterval(24 * 60 * 60 + 1)).loopTimeText == "--")
     }
 }
 
@@ -532,8 +586,7 @@ private final class ManualScheduler: Scheduler {
         ]).resolver
         manager = BaseWatchManager(
             resolver: resolver,
-            entityChanges: entityChanges.eraseToAnyPublisher(),
-            watchStateDebounce: .milliseconds(300)
+            entityChanges: entityChanges.eraseToAnyPublisher()
         )
         manager.session = transport
         try await transport.discardStartupDeliveries(quietFor: 0.6)
@@ -548,26 +601,16 @@ private final class ManualScheduler: Scheduler {
         try await transport.waitForApplicationContexts(1)
         manager.pumpSettingsDidChange(PumpSettings(insulinActionCurve: 10, maxBolus: 10, maxBasal: 2))
         try await transport.waitForApplicationContexts(2)
-        // yh/main has no snooze on the watch, so no snoozeDidChange step (the PR's dev base has one).
-        entityChanges.send(entityChange("OverrideStored"))
+        manager.snoozeDidChange(Date())
         try await transport.waitForApplicationContexts(3)
-        entityChanges.send(entityChange("TempTargetStored"))
-        try await transport.waitForApplicationContexts(4)
-        entityChanges.send(entityChange("GlucoseStored"))
-        try await transport.waitForApplicationContexts(5)
-        #expect(transport.applicationContexts.map(\.keys.first) == [String?](repeating: WatchMessageKeys.watchState, count: 5))
-        #expect(transport.messages.isEmpty)
-    }
-
-    @Test("Five changes inside the debounce window reach a closed watch once") func changesInsideWindowReachOnce() async throws {
-        manager.settingsDidChange(TrioSettings())
-        manager.pumpSettingsDidChange(PumpSettings(insulinActionCurve: 10, maxBolus: 10, maxBasal: 2))
         entityChanges.send(entityChange("OverrideStored"))
+        try await transport.waitForApplicationContexts(4)
         entityChanges.send(entityChange("TempTargetStored"))
+        try await transport.waitForApplicationContexts(5)
         entityChanges.send(entityChange("GlucoseStored"))
-        try await transport.waitForApplicationContexts(1)
-        try await transport.waitForApplicationContexts(2, within: 1)
-        #expect(transport.applicationContexts.count == 1)
+        try await transport.waitForApplicationContexts(6)
+        #expect(transport.applicationContexts.map(\.keys.first) == [String?](repeating: WatchMessageKeys.watchState, count: 6))
+        #expect(transport.messages.isEmpty)
     }
 }
 
