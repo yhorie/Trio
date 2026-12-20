@@ -1,9 +1,9 @@
 import AccuChekKit
-import CGMBLEKit
 import Combine
 import EventKit
 import EversenseKit
 import Foundation
+import G6SensorKit
 import G7SensorKit
 import LibreLoop
 import LibreTransmitter
@@ -138,10 +138,8 @@ final class BaseDeviceCalendarManager: DeviceCalendarManager, Injectable {
         switch manager {
         case let g7 as G7CGMManager:
             return (g7.sensorExpiresAt, g7.sensorEndsAt)
-        case let g6 as G6CGMManager:
-            return (g6.latestReading?.sessionExpDate, nil)
-        case let g5 as G5CGMManager:
-            return (g5.latestReading?.sessionExpDate, nil)
+        case let g6 as G6SensorKit.G6CGMManager:
+            return (g6.state.sensorExpirationDate, nil)
         case let libreTransmitter as LibreTransmitterManagerV3:
             return (libreTransmitter.sensorInfoObservable.expiresAt, nil)
         case let libreLoop as LibreLoopCGMManager:
