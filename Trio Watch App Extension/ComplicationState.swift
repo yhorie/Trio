@@ -141,6 +141,15 @@ struct ComplicationState: Codable, Equatable {
         isMmol ? 1 : 18
     }
 
+    /// Faint reference lines on the Trio Chart sparkline: 100 and 150 mg/dL (same levels in mmol/L),
+    /// only where they fall inside the plotted range.
+    var chartGuideValues: [Double] {
+        let mgdl: [Double] = [100, 150]
+        let values = isMmol ? mgdl.map { ($0 / WatchComplicationDefaults.mgdlPerMmol * 10).rounded() / 10 } : mgdl
+        let range = chartValueRange
+        return values.filter { range.contains($0) }
+    }
+
     /// Glucose span of the chart: the target band plus every reading, with headroom above and below
     /// so the shaded band sits inside the plot instead of filling it.
     var chartValueRange: ClosedRange<Double> {

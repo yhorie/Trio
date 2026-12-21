@@ -323,6 +323,19 @@ import WatchConnectivity
         #expect(state.chartValueRange == 56 ... 184)
     }
 
+    @Test("Chart guide lines sit at 100 and 150 mg/dL (5.5 and 8.3 mmol/L) inside the plot") func chartGuideValues() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.limits = 70 ... 180
+        state.history = [ComplicationPoint(timestamp: 0, glucose: 100)]
+        #expect(state.chartGuideValues == [100, 150])
+        state.limits = 160 ... 200
+        state.history = [ComplicationPoint(timestamp: 0, glucose: 180)]
+        #expect(state.chartGuideValues == [150])
+        var mmol = ComplicationState.sample(units: "mmol/L", date: now)
+        mmol.limits = 3.9 ... 10
+        #expect(mmol.chartGuideValues == [5.5, 8.3])
+    }
+
     @Test("Watch chart range follows Loop's rule: 75-150 minimum, widened, 25 mg/dL steps") func loopStyleWatchChartRange() {
         #expect(WatchChartRange(isMmol: false, low: nil, high: nil, values: []).domain == 75 ... 150)
         #expect(WatchChartRange(isMmol: false, low: 70, high: 180, values: [110, 120]).domain == 50 ... 200)

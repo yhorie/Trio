@@ -595,8 +595,25 @@ struct ComplicationSparkline: View {
         }
     }
 
+    /// Faint guide lines, kept well under the band and dots so the slot stays uncluttered.
+    private var guideColor: Color {
+        model.isStale ? Color.gray.opacity(0.3) : Color.primary.opacity(0.35)
+    }
+
     @ViewBuilder private func chart(scale: ComplicationChartScale) -> some View {
         inRangeBand(scale: scale)
+        ForEach(model.displayedState.chartGuideValues, id: \.self) { value in
+            Path { path in
+                let y = scale.verticalPosition(of: value)
+                path.move(to: CGPoint(x: 0, y: y))
+                path.addLine(to: CGPoint(x: scale.size.width, y: y))
+            }
+            .stroke(guideColor, style: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
+        }
+        Text("3h")
+            .font(.system(size: 8, weight: .medium, design: .rounded))
+            .foregroundStyle(model.isStale ? ComplicationModel.staleText : Color.primary.opacity(0.6))
+            .position(x: 7, y: 5)
         // Loop-style: one dot per reading in Trio's own colour, the latest a little larger.
         ForEach(Array(history.enumerated()), id: \.offset) { index, point in
             let size: CGFloat = index == history.count - 1 ? 4.5 : 2.5
