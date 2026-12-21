@@ -312,11 +312,14 @@ import WatchConnectivity
     @Test("Chart value range adds headroom around the band and readings") func chartValueRange() {
         var state = ComplicationState.sample(units: "mg/dL", date: now)
         state.limits = 70 ... 180
-        state.history = [ComplicationPoint(timestamp: 0, glucose: 100)]
+        state.history = [ComplicationPoint(timestamp: now.timeIntervalSince1970, glucose: 100)]
         #expect(state.chartValueRange == 37 ... 213)
-        state.history = [ComplicationPoint(timestamp: 0, glucose: 300)]
+        state.history = [ComplicationPoint(timestamp: now.timeIntervalSince1970, glucose: 300)]
         #expect(state.chartValueRange == 37 ... 333)
-        state.history = [ComplicationPoint(timestamp: 0, glucose: 45), ComplicationPoint(timestamp: 1, glucose: 300)]
+        state.history = [
+            ComplicationPoint(timestamp: now.timeIntervalSince1970, glucose: 45),
+            ComplicationPoint(timestamp: now.timeIntervalSince1970 - 1, glucose: 300)
+        ]
         #expect(state.chartValueRange == 12 ... 333)
         state.limits = 80 ... 160
         state.history = []
@@ -326,14 +329,63 @@ import WatchConnectivity
     @Test("Chart guide lines sit at 100 and 150 mg/dL (5.5 and 8.3 mmol/L) inside the plot") func chartGuideValues() {
         var state = ComplicationState.sample(units: "mg/dL", date: now)
         state.limits = 70 ... 180
-        state.history = [ComplicationPoint(timestamp: 0, glucose: 100)]
+        state.history = [ComplicationPoint(timestamp: now.timeIntervalSince1970, glucose: 100)]
         #expect(state.chartGuideValues == [100, 150])
         state.limits = 160 ... 200
-        state.history = [ComplicationPoint(timestamp: 0, glucose: 180)]
+        state.history = [ComplicationPoint(timestamp: now.timeIntervalSince1970, glucose: 180)]
         #expect(state.chartGuideValues == [150])
         var mmol = ComplicationState.sample(units: "mmol/L", date: now)
         mmol.limits = 3.9 ... 10
         #expect(mmol.chartGuideValues == [5.5, 8.3])
+    }
+
+    @Test("Trio Chart draws only finite readings inside its 3 h window, oldest first") func chartPointsAreSanitised() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        let end = now.timeIntervalSince1970
+        state.history = [
+            ComplicationPoint(timestamp: end - 4 * 3600, glucose: 90), // older than the window
+            ComplicationPoint(timestamp: end, glucose: 120),
+            ComplicationPoint(timestamp: end - 600, glucose: .nan),
+            ComplicationPoint(timestamp: end - 300, glucose: .infinity),
+            ComplicationPoint(timestamp: .nan, glucose: 100),
+            ComplicationPoint(timestamp: end + 3600, glucose: 130), // clock skew, far future
+            ComplicationPoint(timestamp: end - 900, glucose: 110)
+        ]
+        #expect(state.chartPoints.map(\.glucose) == [110, 120])
+        #expect(state.chartValueRange.lowerBound.isFinite && state.chartValueRange.upperBound.isFinite)
+        state.history = []
+        #expect(state.chartPoints.isEmpty)
+    }
+
+    @Test("Chart range survives an unbounded band by falling back to the typical one") func chartValueRangeUnboundedBand() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.limits = -Double.infinity ... Double.infinity
+        state.history = [ComplicationPoint(timestamp: now.timeIntervalSince1970, glucose: 100)]
+        #expect(state.chartValueRange == 37 ... 213)
+    }
+
+    @Test("Chart scale never yields NaN or off-slot positions") func chartScaleIsAlwaysFinite() {
+        let sizes = [CGSize.zero, CGSize(width: 2, height: 2), CGSize(width: 100, height: 40)]
+        let ranges: [(ClosedRange<TimeInterval>, ClosedRange<Double>)] = [
+            (0 ... 10800, 40 ... 400),
+            (5 ... 5, 100 ... 100), // empty spans
+            (0 ... 10800, -Double.infinity ... Double.infinity)
+        ]
+        for size in sizes {
+            for (time, value) in ranges {
+                let scale = ComplicationChartScale(size: size, timeRange: time, valueRange: value)
+                for point in [
+                    ComplicationPoint(timestamp: 0, glucose: 40),
+                    ComplicationPoint(timestamp: 10800, glucose: 400),
+                    ComplicationPoint(timestamp: -1E9, glucose: 1E9),
+                    ComplicationPoint(timestamp: .nan, glucose: .nan)
+                ] {
+                    let p = scale.position(of: point)
+                    #expect(p.x.isFinite && p.y.isFinite)
+                    #expect(p.x >= 0 && p.x <= max(size.width, 3) && p.y >= 0 && p.y <= max(size.height, 3))
+                }
+            }
+        }
     }
 
     @Test("Watch chart range follows Loop's rule: 75-150 minimum, widened, 25 mg/dL steps") func loopStyleWatchChartRange() {

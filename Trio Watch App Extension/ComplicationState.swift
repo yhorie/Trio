@@ -141,6 +141,16 @@ struct ComplicationState: Codable, Equatable {
         isMmol ? 1 : 18
     }
 
+    /// The readings the Trio Chart sparkline draws: finite values inside its 3-hour window
+    /// (a minute of slack either side for clock skew), oldest first.
+    var chartPoints: [ComplicationPoint] {
+        let end = date.timeIntervalSince1970
+        let start = end - Self.chartWindow - 60
+        return history
+            .filter { $0.glucose.isFinite && $0.timestamp.isFinite && $0.timestamp >= start && $0.timestamp <= end + 60 }
+            .sorted { $0.timestamp < $1.timestamp }
+    }
+
     /// Faint reference lines on the Trio Chart sparkline: 100 and 150 mg/dL (same levels in mmol/L),
     /// only where they fall inside the plotted range.
     var chartGuideValues: [Double] {
@@ -153,8 +163,9 @@ struct ComplicationState: Codable, Equatable {
     /// Glucose span of the chart: the target band plus every reading, with headroom above and below
     /// so the shaded band sits inside the plot instead of filling it.
     var chartValueRange: ClosedRange<Double> {
-        let band = inRangeBand
-        let values = history.map(\.glucose).filter(\.isFinite)
+        let band = inRangeBand.lowerBound.isFinite && inRangeBand.upperBound.isFinite
+            ? inRangeBand : Self.typicalBand(isMmol: isMmol)
+        let values = chartPoints.map(\.glucose)
         let lowest = min(values.min() ?? band.lowerBound, band.lowerBound)
         let highest = max(values.max() ?? band.upperBound, band.upperBound)
         let padding = max((band.upperBound - band.lowerBound) * 0.3, chartMinimumSpan)

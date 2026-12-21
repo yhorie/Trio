@@ -540,21 +540,29 @@ struct ComplicationInlineContent: View {
     }
 }
 
-private struct ComplicationChartScale {
+struct ComplicationChartScale {
     private static let inset: CGFloat = 3
 
     let size: CGSize
     let timeRange: ClosedRange<TimeInterval>
     let valueRange: ClosedRange<Double>
 
+    /// Position along `length` for `fraction` (0...1), never NaN or infinite: a
+    /// zero-size slot or an empty span puts everything in the middle instead.
+    private static func place(_ fraction: Double, along length: CGFloat) -> CGFloat {
+        let usable = max(0, length - inset * 2)
+        guard fraction.isFinite, length.isFinite else { return max(0, length) / 2 }
+        return inset + CGFloat(min(max(fraction, 0), 1)) * usable
+    }
+
     func horizontalPosition(of timestamp: TimeInterval) -> CGFloat {
-        let elapsed = (timestamp - timeRange.lowerBound) / (timeRange.upperBound - timeRange.lowerBound)
-        return Self.inset + CGFloat(elapsed) * (size.width - Self.inset * 2)
+        let span = timeRange.upperBound - timeRange.lowerBound
+        return Self.place(span > 0 ? (timestamp - timeRange.lowerBound) / span : .nan, along: size.width)
     }
 
     func verticalPosition(of glucose: Double) -> CGFloat {
-        let fraction = (glucose - valueRange.lowerBound) / (valueRange.upperBound - valueRange.lowerBound)
-        return Self.inset + CGFloat(1 - fraction) * (size.height - Self.inset * 2)
+        let span = valueRange.upperBound - valueRange.lowerBound
+        return Self.place(span > 0 ? 1 - (glucose - valueRange.lowerBound) / span : .nan, along: size.height)
     }
 
     func position(of point: ComplicationPoint) -> CGPoint {
@@ -572,7 +580,7 @@ struct ComplicationSparkline: View {
         return Color(hue: 120.0 / 360.0, saturation: 0.6, brightness: 0.9).opacity(0.3)
     }
 
-    private var history: [ComplicationPoint] { model.displayedState.history }
+    private var history: [ComplicationPoint] { model.displayedState.chartPoints }
     private var band: ClosedRange<Double> { model.displayedState.inRangeBand }
 
     private var valueRange: ClosedRange<Double> { model.displayedState.chartValueRange }
@@ -586,6 +594,8 @@ struct ComplicationSparkline: View {
         GeometryReader { geometry in
             if history.count >= 2 {
                 chart(scale: ComplicationChartScale(size: geometry.size, timeRange: timeRange, valueRange: valueRange))
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
             } else {
                 Text("no data")
                     .font(.system(size: 10, design: .rounded))
@@ -600,28 +610,52 @@ struct ComplicationSparkline: View {
         model.isStale ? Color.gray.opacity(0.3) : Color.primary.opacity(0.35)
     }
 
-    @ViewBuilder private func chart(scale: ComplicationChartScale) -> some View {
-        inRangeBand(scale: scale)
-        ForEach(model.displayedState.chartGuideValues, id: \.self) { value in
+    /// Kept to a handful of shapes (band, one guide path, one dot path per colour) rather than
+    /// a view per reading: a widget renders every timeline entry, and watchOS gives it little memory.
+    private func chart(scale: ComplicationChartScale) -> some View {
+        ZStack(alignment: .topLeading) {
+            inRangeBand(scale: scale)
             Path { path in
-                let y = scale.verticalPosition(of: value)
-                path.move(to: CGPoint(x: 0, y: y))
-                path.addLine(to: CGPoint(x: scale.size.width, y: y))
+                for value in model.displayedState.chartGuideValues {
+                    let y = scale.verticalPosition(of: value)
+                    path.move(to: CGPoint(x: 0, y: y))
+                    path.addLine(to: CGPoint(x: scale.size.width, y: y))
+                }
             }
             .stroke(guideColor, style: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
+            Text("3h")
+                .font(.system(size: 8, weight: .medium, design: .rounded))
+                .foregroundStyle(model.isStale ? ComplicationModel.staleText : Color.primary.opacity(0.6))
+                .padding(.leading, 3)
+            // Loop-style: one dot per reading in Trio's own colour, the latest a little larger.
+            ForEach(dotGroups(scale: scale), id: \.key) { group in
+                group.path.fill(group.color)
+            }
         }
-        Text("3h")
-            .font(.system(size: 8, weight: .medium, design: .rounded))
-            .foregroundStyle(model.isStale ? ComplicationModel.staleText : Color.primary.opacity(0.6))
-            .position(x: 7, y: 5)
-        // Loop-style: one dot per reading in Trio's own colour, the latest a little larger.
-        ForEach(Array(history.enumerated()), id: \.offset) { index, point in
+    }
+
+    private struct DotGroup {
+        let key: String
+        let color: Color
+        let path: Path
+    }
+
+    private func dotGroups(scale: ComplicationChartScale) -> [DotGroup] {
+        var order: [String] = []
+        var paths: [String: Path] = [:]
+        var colors: [String: Color] = [:]
+        for (index, point) in history.enumerated() {
+            let key = model.isStale || !model.fullColor ? "-" : (point.colorHex ?? "-")
+            if paths[key] == nil {
+                order.append(key)
+                paths[key] = Path()
+                colors[key] = model.pointColor(point)
+            }
             let size: CGFloat = index == history.count - 1 ? 4.5 : 2.5
-            Circle()
-                .fill(model.pointColor(point))
-                .frame(width: size, height: size)
-                .position(scale.position(of: point))
+            let center = scale.position(of: point)
+            paths[key]?.addEllipse(in: CGRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size))
         }
+        return order.map { DotGroup(key: $0, color: colors[$0] ?? model.glucoseColor, path: paths[$0] ?? Path()) }
     }
 
     private func inRangeBand(scale: ComplicationChartScale) -> some View {
@@ -629,8 +663,8 @@ struct ComplicationSparkline: View {
         let bottom = scale.verticalPosition(of: band.lowerBound)
         return RoundedRectangle(cornerRadius: 2)
             .fill(bandColor)
-            .frame(width: scale.size.width, height: max(1, bottom - top))
-            .position(x: scale.size.width / 2, y: (top + bottom) / 2)
+            .frame(width: max(0, scale.size.width), height: max(1, bottom - top))
+            .offset(y: top)
     }
 }
 
