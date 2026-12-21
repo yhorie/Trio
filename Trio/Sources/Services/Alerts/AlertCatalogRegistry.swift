@@ -25,6 +25,9 @@ enum AlertCatalogRegistry {
         if let warning = notLoopingWarningEntry(for: identifier) {
             return warning
         }
+        if let noReadings = noCGMReadingsEntry(for: identifier) {
+            return noReadings
+        }
         return omniPodFaultEntry(for: identifier)
     }
 
@@ -40,6 +43,18 @@ enum AlertCatalogRegistry {
         return Alert.CatalogEntry(
             identifier: identifier, interruptionLevel: .timeSensitive,
             title: "Trio Not Looping", category: "Algorithm", concept: .notLooping
+        )
+    }
+
+    /// `NoCGMReadingsMonitor` steps (`cgm.noReadings.1` … `8`), one shared
+    /// Time-Sensitive entry under the Glucose Data Stale concept.
+    private static func noCGMReadingsEntry(for identifier: Alert.Identifier) -> Alert.CatalogEntry? {
+        guard identifier.managerIdentifier == "trio.aps",
+              identifier.alertIdentifier.hasPrefix("cgm.noReadings.")
+        else { return nil }
+        return Alert.CatalogEntry(
+            identifier: identifier, interruptionLevel: .timeSensitive,
+            title: "No CGM Readings", category: "Algorithm", concept: .glucoseDataStale
         )
     }
 

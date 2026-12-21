@@ -96,6 +96,10 @@ extension Home {
             }
             // enforce the zone budget; panes flex within it
             .frame(height: chartHeight)
+            .overlay(alignment: .top) {
+                g7DirectBanner
+                    .padding(.top, chartHeight * 0.12)
+            }
             .overlay(alignment: .bottomTrailing) {
                 chartInfoButton
                     .offset(x: 0, y: -18)

@@ -24,6 +24,7 @@ extension DeviceAlarms {
         @State private var sheet: DeviceAlarmSheet?
         @State private var pendingNewSeverity: DeviceAlertSeverity?
 
+        @AppStorage(NoCGMReadingsMonitor.enabledKey) private var noCGMReadingsAlarmEnabled = true
         @State private var shouldDisplayHint: Bool = false
         @State var hintDetent = PresentationDetent.large
         @State var selectedVerboseHint: AnyView?
@@ -69,6 +70,17 @@ extension DeviceAlarms {
                         }
                     }.listRowBackground(Color.chart)
                 }
+
+                Section {
+                    Toggle("No CGM Readings", isOn: $noCGMReadingsAlarmEnabled)
+                        .onChange(of: noCGMReadingsAlarmEnabled) {
+                            Foundation.NotificationCenter.default.post(name: NoCGMReadingsMonitor.settingDidChange, object: nil)
+                        }
+                } footer: {
+                    Text(
+                        "Alarms when no glucose reading has arrived for 15 minutes, then every 15 minutes up to 2 hours. Uses the Time-Sensitive tier."
+                    )
+                }.listRowBackground(Color.chart)
 
                 Section {
                     Text("Day & Night Windows")
