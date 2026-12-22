@@ -399,4 +399,19 @@ import WatchKit
         #expect(!g7.sameSensor(built, updated))
         #expect(!g7.sameSensor(built, ["sensorID": "ABC123", "activatedAt": Date(timeIntervalSince1970: 1000)]))
     }
+
+    // MARK: - Phone payload gate (no `Date <=`, missing on watchOS 27.2 beta)
+
+    @Test("Each newer phone state is accepted, a repeat or older one is skipped") func payloadDedupGate() {
+        let state = WatchState()
+        let now = Date().timeIntervalSince1970
+        func payload(_ t: TimeInterval) -> [String: Any] {
+            [WatchMessageKeys.watchState: [WatchMessageKeys.date: t]]
+        }
+        #expect(state.acceptWatchStatePayload(payload(now - 60)))
+        #expect(!state.acceptWatchStatePayload(payload(now - 60)))
+        #expect(!state.acceptWatchStatePayload(payload(now - 120)))
+        #expect(state.acceptWatchStatePayload(payload(now)))
+        #expect(state.acceptWatchStatePayload(payload(now + 0.001)))
+    }
 }

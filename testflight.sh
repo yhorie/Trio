@@ -102,6 +102,15 @@ while IFS= read -r -d '' b; do
   fi
 done < <(find "$ARCHIVE/Products/Applications" \( -name '*.app' -o -name '*.appex' \) -print0)
 
+# watchOS 27.2 beta lacks the back-deployed Date <= and >= (weak-linked): a call jumps to 0 and kills the
+# watch app. Refuse to ship a watch binary that imports them.
+while IFS= read -r -d '' x; do
+  if nm -um "$x" 2>/dev/null | grep -qE 'Foundation4DateV2(ge|le)oiySbAC_ACtFZ'; then
+    echo "Watch binary ${x#"$ARCHIVE"/} imports Date <= or >= (missing on watchOS 27.2 beta)" >&2
+    exit 1
+  fi
+done < <(find "$ARCHIVE/Products/Applications" -path '*/Watch/*' -type f -perm +111 -print0)
+
 DEST=$([[ "$UPLOAD" == 1 ]] && echo upload || echo export)
 cat > "$OUT/ExportOptions.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>

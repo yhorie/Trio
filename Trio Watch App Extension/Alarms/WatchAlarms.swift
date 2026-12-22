@@ -54,7 +54,7 @@ import WatchKit
         guard (lastAlarm[kind] ?? .distantPast).addingTimeInterval(interval) < Date() else { return }
         // as on the phone: a snooze (set on either) silences all but urgent low
         let snoozedUntil = WatchState.shared.snoozeUntilDate
-        guard kind == "urgentLow" || snoozedUntil <= Date() else {
+        guard kind == "urgentLow" || snoozedUntil.timeIntervalSince1970 <= Date().timeIntervalSince1970 else { // not `Date <=` (watchOS 27.2 beta)
             WatchLogger.shared.info(.data, "Watch alarm snoozed until \(snoozedUntil): \(title)")
             return
         }

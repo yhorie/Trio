@@ -129,7 +129,7 @@ extension G6CGMManager: WatchReadableCGM {
     var watchSensorHasEnded: Bool {
         if state.isSensorFailed || state.isTransmitterExpired { return true }
         guard let expiration = state.sensorExpirationDate else { return false }
-        return expiration <= Date()
+        return expiration.timeIntervalSince1970 <= Date().timeIntervalSince1970 // not `Date <=` (watchOS 27.2 beta)
     }
 
     static func sameSensor(_ a: [String: Any], _ b: [String: Any]) -> Bool {

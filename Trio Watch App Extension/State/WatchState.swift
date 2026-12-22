@@ -475,7 +475,8 @@ import WidgetKit
         }
 
         // Same state via message and context.
-        if let lastAccepted = lastAcceptedStateDate, date <= lastAccepted {
+        // TimeInterval, not `Date <=`: weak-linked like `>=` above, missing on watchOS 27.2 beta.
+        if let lastAccepted = lastAcceptedStateDate, timestamp <= lastAccepted.timeIntervalSince1970 {
             if WatchLogger.shared.shouldLog("duplicateState") {
                 WatchLogger.shared.debug(.data, "Duplicate watch state from \(date) skipped")
             }
