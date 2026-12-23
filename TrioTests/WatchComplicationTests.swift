@@ -364,6 +364,36 @@ import WatchConnectivity
         #expect(state.chartValueRange == 37 ... 213)
     }
 
+    @Test("Trio Chart dots: range colours in full colour; tinted faces tint only out-of-range and the latest") func chartDotStyles() {
+        var state = ComplicationState.sample(units: "mg/dL", date: now)
+        state.limits = 70 ... 180
+        #expect(state.chartZone(of: 69) == .low)
+        #expect(state.chartZone(of: 70) == .inRange)
+        #expect(state.chartZone(of: 180) == .inRange)
+        #expect(state.chartZone(of: 181) == .high)
+
+        let full = ComplicationModel(kind: .chart, state: state, rendering: ComplicationRendering(referenceDate: now))
+        #expect(full.dotStyle(for: 120, isLatest: false).color == ComplicationModel.loopGreen)
+        #expect(full.dotStyle(for: 200, isLatest: false).color == ComplicationModel.loopYellow)
+        #expect(full.dotStyle(for: 60, isLatest: false).color == ComplicationModel.loopRed)
+        #expect(full.dotStyle(for: 120, isLatest: true).size > full.dotStyle(for: 200, isLatest: false).size)
+        #expect(full.dotStyle(for: 200, isLatest: false).size > full.dotStyle(for: 120, isLatest: false).size)
+
+        let tinted = ComplicationModel(
+            kind: .chart, state: state, rendering: ComplicationRendering(referenceDate: now, fullColor: false)
+        )
+        #expect(!tinted.dotStyle(for: 120, isLatest: false).accented)
+        #expect(tinted.dotStyle(for: 200, isLatest: false).accented)
+        #expect(tinted.dotStyle(for: 60, isLatest: false).accented)
+        #expect(tinted.dotStyle(for: 120, isLatest: true).accented)
+        #expect(tinted.dotStyle(for: 120, isLatest: false).key != tinted.dotStyle(for: 120, isLatest: true).key)
+    }
+
+    @Test("Guide labels read as whole mg/dL or one-decimal mmol/L") func chartGuideLabels() {
+        #expect(ComplicationSparkline.guideLabel(150) == "150")
+        #expect(ComplicationSparkline.guideLabel(8.3) == "8.3")
+    }
+
     @Test("Chart scale never yields NaN or off-slot positions") func chartScaleIsAlwaysFinite() {
         let sizes = [CGSize.zero, CGSize(width: 2, height: 2), CGSize(width: 100, height: 40)]
         let ranges: [(ClosedRange<TimeInterval>, ClosedRange<Double>)] = [

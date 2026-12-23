@@ -151,6 +151,20 @@ struct ComplicationState: Codable, Equatable {
             .sorted { $0.timestamp < $1.timestamp }
     }
 
+    enum ChartZone: String {
+        case low
+        case inRange
+        case high
+    }
+
+    /// Where a reading sits against the low/high band the chart shades.
+    func chartZone(of glucose: Double) -> ChartZone {
+        let band = inRangeBand
+        if glucose < band.lowerBound { return .low }
+        if glucose > band.upperBound { return .high }
+        return .inRange
+    }
+
     /// Faint reference lines on the Trio Chart sparkline: 100 and 150 mg/dL (same levels in mmol/L),
     /// only where they fall inside the plotted range.
     var chartGuideValues: [Double] {

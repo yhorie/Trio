@@ -1,4 +1,5 @@
 import SwiftUI
+import WidgetKit
 
 enum ComplicationKind: String, CaseIterable, Identifiable {
     case glucose
@@ -210,6 +211,33 @@ struct ComplicationModel {
     var gaugeColor: Color {
         if isStale || !fullColor || displayedState.gaugeValue == nil { return Self.staleText }
         return pointColor(displayedState.history.last)
+    }
+
+    /// How the Trio Chart draws one reading: colour by range in full colour; on a tinted face,
+    /// in-range dim and small, out-of-range brighter, larger and tinted. The latest is largest.
+    struct DotStyle: Equatable {
+        let key: String
+        let color: Color
+        let size: CGFloat
+        let accented: Bool
+    }
+
+    func dotStyle(for glucose: Double, isLatest: Bool) -> DotStyle {
+        let zone = displayedState.chartZone(of: glucose)
+        let outOfRange = zone != .inRange
+        let size: CGFloat = isLatest ? 5 : (outOfRange ? 3 : 2.5)
+        let key = "\(zone.rawValue)\(isLatest ? "-latest" : "")"
+        if isStale { return DotStyle(key: key, color: Self.staleText, size: size, accented: false) }
+        if fullColor {
+            let color: Color = switch zone {
+            case .low: Self.loopRed
+            case .high: Self.loopYellow
+            case .inRange: Self.loopGreen
+            }
+            return DotStyle(key: key, color: color, size: size, accented: false)
+        }
+        let accented = outOfRange || isLatest
+        return DotStyle(key: key, color: Color.primary.opacity(accented ? 1 : 0.5), size: size, accented: accented)
     }
 
     /// A reading's colour on Trio's chart; falls back to the glucose text colour.
@@ -493,6 +521,7 @@ struct ComplicationRectangularContent: View {
             VStack(alignment: .leading, spacing: 0) {
                 model.glucoseWithArrowText
                     .font(.system(size: 20, weight: .bold))
+                    .complicationAccent()
                 Text(model.secondaryTextBesideArrow)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(model.dimColor)
@@ -570,14 +599,43 @@ struct ComplicationChartScale {
     }
 }
 
+/// In-app previews have no watch face to tint them; this stands in for the face's accent colour.
+private struct ComplicationPreviewAccentKey: EnvironmentKey {
+    static let defaultValue: Color? = nil
+}
+
+extension EnvironmentValues {
+    var complicationPreviewAccent: Color? {
+        get { self[ComplicationPreviewAccentKey.self] }
+        set { self[ComplicationPreviewAccentKey.self] = newValue }
+    }
+}
+
+/// On a tinted face only accented parts take the face colour; the rest stays white. Lets the Trio
+/// Chart tint just what matters (the number, out-of-range and latest readings), not the whole slot.
+private struct ComplicationAccent: ViewModifier {
+    @Environment(\.complicationPreviewAccent) private var previewAccent
+
+    func body(content: Content) -> some View {
+        if let previewAccent {
+            content.colorMultiply(previewAccent)
+        } else {
+            content.widgetAccentable()
+        }
+    }
+}
+
+extension View {
+    func complicationAccent() -> some View { modifier(ComplicationAccent()) }
+}
+
 struct ComplicationSparkline: View {
     let model: ComplicationModel
 
-    /// Shaded low-high band like Loop's complication, in Trio's in-range green.
+    /// Shaded low-high band, neutral so the green in-range dots read against it rather than into it.
     private var bandColor: Color {
-        if model.isStale { return Color.gray.opacity(0.25) }
-        guard model.fullColor else { return Color.primary.opacity(0.2) }
-        return Color(hue: 120.0 / 360.0, saturation: 0.6, brightness: 0.9).opacity(0.3)
+        if model.isStale { return Color.gray.opacity(0.2) }
+        return Color.primary.opacity(0.14)
     }
 
     private var history: [ComplicationPoint] { model.displayedState.chartPoints }
@@ -593,8 +651,10 @@ struct ComplicationSparkline: View {
     var body: some View {
         GeometryReader { geometry in
             if history.count >= 2 {
-                chart(scale: ComplicationChartScale(size: geometry.size, timeRange: timeRange, valueRange: valueRange))
-                    .frame(width: geometry.size.width, height: geometry.size.height)
+                // the guide labels sit in a gutter to the right, clear of the latest reading
+                let plot = CGSize(width: max(0, geometry.size.width - Self.labelGutter), height: geometry.size.height)
+                chart(scale: ComplicationChartScale(size: plot, timeRange: timeRange, valueRange: valueRange))
+                    .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
                     .clipped()
             } else {
                 Text("no data")
@@ -623,39 +683,62 @@ struct ComplicationSparkline: View {
                 }
             }
             .stroke(guideColor, style: StrokeStyle(lineWidth: 0.5, dash: [2, 2]))
+            ForEach(model.displayedState.chartGuideValues, id: \.self) { value in
+                Text(Self.guideLabel(value))
+                    .font(.system(size: 7, weight: .medium, design: .rounded))
+                    .foregroundStyle(model.isStale ? ComplicationModel.staleText : Color.primary.opacity(0.55))
+                    .fixedSize()
+                    .frame(height: 9)
+                    .offset(x: scale.size.width + 2, y: scale.verticalPosition(of: value) - 4.5)
+            }
             Text("3h")
                 .font(.system(size: 8, weight: .medium, design: .rounded))
                 .foregroundStyle(model.isStale ? ComplicationModel.staleText : Color.primary.opacity(0.6))
                 .padding(.leading, 3)
-            // Loop-style: one dot per reading in Trio's own colour, the latest a little larger.
+            // One dot per reading coloured by range (green in range, yellow high, red low); on a
+            // tinted face in-range dots stay dim white and only out-of-range and the latest take the tint.
             ForEach(dotGroups(scale: scale), id: \.key) { group in
-                group.path.fill(group.color)
+                if group.accented {
+                    group.path.fill(group.color).complicationAccent()
+                } else {
+                    group.path.fill(group.color)
+                }
             }
         }
+    }
+
+    static let labelGutter: CGFloat = 15
+
+    static func guideLabel(_ value: Double) -> String {
+        value.rounded() == value ? "\(Int(value))" : String(format: "%.1f", value)
     }
 
     private struct DotGroup {
         let key: String
         let color: Color
+        let accented: Bool
         let path: Path
     }
 
     private func dotGroups(scale: ComplicationChartScale) -> [DotGroup] {
         var order: [String] = []
         var paths: [String: Path] = [:]
-        var colors: [String: Color] = [:]
+        var styles: [String: ComplicationModel.DotStyle] = [:]
         for (index, point) in history.enumerated() {
-            let key = model.isStale || !model.fullColor ? "-" : (point.colorHex ?? "-")
+            let style = model.dotStyle(for: point.glucose, isLatest: index == history.count - 1)
+            let key = style.key
             if paths[key] == nil {
                 order.append(key)
                 paths[key] = Path()
-                colors[key] = model.pointColor(point)
+                styles[key] = style
             }
-            let size: CGFloat = index == history.count - 1 ? 4.5 : 2.5
             let center = scale.position(of: point)
+            let size = style.size
             paths[key]?.addEllipse(in: CGRect(x: center.x - size / 2, y: center.y - size / 2, width: size, height: size))
         }
-        return order.map { DotGroup(key: $0, color: colors[$0] ?? model.glucoseColor, path: paths[$0] ?? Path()) }
+        return order.compactMap { key in
+            styles[key].map { DotGroup(key: key, color: $0.color, accented: $0.accented, path: paths[key] ?? Path()) }
+        }
     }
 
     private func inRangeBand(scale: ComplicationChartScale) -> some View {
@@ -672,11 +755,17 @@ struct ComplicationPreview: View {
     let kind: ComplicationKind
     let slot: ComplicationSlot
     let state: ComplicationState
+    /// Renders as a tinted face would, in this accent colour; nil is full colour.
+    var tint: Color? = nil
 
     private static let watchBackground = Color(white: 0.12)
 
     private var model: ComplicationModel {
-        ComplicationModel(kind: kind, state: state, rendering: ComplicationRendering(referenceDate: state.date))
+        ComplicationModel(
+            kind: kind,
+            state: state,
+            rendering: ComplicationRendering(referenceDate: state.date, fullColor: tint == nil)
+        )
     }
 
     var body: some View {
@@ -693,6 +782,7 @@ struct ComplicationPreview: View {
             }
         }
         .environment(\.colorScheme, .dark)
+        .environment(\.complicationPreviewAccent, tint)
     }
 
     private var circular: some View {

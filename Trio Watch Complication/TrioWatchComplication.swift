@@ -91,8 +91,9 @@ struct TrioComplicationEntryView: View {
         )
         switch family {
         case .accessoryRectangular:
+            // The Trio Chart picks its own accented parts; tinting the whole slot made it one colour.
             ComplicationRectangularContent(model: model)
-                .widgetAccentable()
+                .widgetAccentable(kind != .chart)
                 .widgetBackground(backgroundView: Color.clear)
         case .accessoryInline:
             ComplicationInlineContent(model: model)
